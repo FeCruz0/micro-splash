@@ -43,6 +43,24 @@ export interface StarData {
   blinkPhase: number;
 }
 
+export interface SunSkyElements {
+  readonly disk: SkyRenderObject;
+  readonly rim: SkyRenderObject;
+  readonly halo: SkyRenderObject;
+  readonly reflections: SkyRenderObject[];
+  /** Último tom aplicado e buffers RGB por instância (zero alocações por quadro). */
+  readonly colorState: {
+    red: number;
+    green: number;
+    blue: number;
+    readonly diskRgb: [number, number, number];
+    readonly rimRgb: [number, number, number];
+    readonly haloRgb: [number, number, number];
+  };
+  /** Buffer de projeção reutilizado a cada quadro (centro do Sol no mundo). */
+  readonly projection: { x: number; y: number };
+}
+
 export interface ParallaxSkySystem {
   clouds: CloudData[];
   stars: StarData[];
@@ -52,6 +70,7 @@ export interface ParallaxSkySystem {
     halo: SkyRenderObject;
     reflections: SkyRenderObject[];
   };
+  sun: SunSkyElements;
   sunsetBands: SkyRenderObject[];
   destroy: () => void;
 }

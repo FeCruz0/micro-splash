@@ -26,8 +26,48 @@ import type {
 import { createCloudObject } from "./sky/cloudLayerRenderer";
 import { createCelestialElements, updateCelestialElements } from "./sky/celestialBodyRenderer";
 import { createSkyBirds, updateSkyBirds } from "./sky/skyFaunaRenderer";
+import { accessibilitySystem } from "./accessibilitySystem";
+import {
+  createMutableSolarCycleBuffer,
+  evaluateSolarCycleState,
+  type SolarCycleSnapshot,
+} from "./solarCycleSystem";
 
 export type { SkyRenderObject, CloudData, BirdSpecies, BirdData, StarData, ParallaxSkySystem };
+
+export interface ParallaxSkySystemOptions {
+  /**
+   * Provedor do snapshot solar compartilhado com os feixes submarinos. O snapshot só é válido durante
+   * a chamada de atualização corrente (não deve ser retido). Quando ausente, usa-se um buffer privado
+   * avaliado pela mesma função pura `evaluateSolarCycleState` (sem relógio próprio).
+   */
+  readonly getSolarSnapshot?: (cameraXPosition: number) => Readonly<SolarCycleSnapshot>;
+  readonly isPaused?: () => boolean;
+}
+
+function resolveIsParallaxSkyPaused(
+  engineOrContext: unknown,
+  options?: ParallaxSkySystemOptions
+): boolean {
+  if (typeof options?.isPaused === "function" && options.isPaused()) {
+    return true;
+  }
+  if (!engineOrContext || typeof engineOrContext !== "object") {
+    return false;
+  }
+  const ctx = engineOrContext as {
+    isPaused?: () => boolean;
+    lifecycle?: { isClockPaused?: () => boolean };
+    debug?: { paused?: boolean };
+  };
+  if (typeof ctx.isPaused === "function" && ctx.isPaused()) {
+    return true;
+  }
+  if (typeof ctx.lifecycle?.isClockPaused === "function" && ctx.lifecycle.isClockPaused()) {
+    return true;
+  }
+  return ctx.debug?.paused === true;
+}
 
 /**
  * Sistema de Ceu em Paralaxe, Atmosfera e Fauna Aerea (Fase 29)
@@ -35,9 +75,11 @@ export type { SkyRenderObject, CloudData, BirdSpecies, BirdData, StarData, Paral
  * - Lua e coluna de reflexos ondulantes na Costa Urbana (29.2)
  * - Por do sol estratificado em 5 camadas na Travessia Pelagica (29.7)
  * - Aves marinhas autenticas por bioma: Albatroz, Fragata e Garca (29.8)
+ * - Sol em pixel art, halo e reflexos projetados do estado solar (TASK-SOLAR-3)
  */
 export function setupParallaxSkySystem(
-  engineOrContext: IRenderEngine | unknown
+  engineOrContext: IRenderEngine | unknown,
+  options?: ParallaxSkySystemOptions
 ): ParallaxSkySystem {
   const resolvedRenderEngine = resolveInitializedRenderEngine(engineOrContext);
   const legacyEngineContext = !resolvedRenderEngine
@@ -88,17 +130,42 @@ export function setupParallaxSkySystem(
   const birds = createSkyBirds(engineOrContext, bakedTextureCache);
 
   let time = 0;
+  const localSolarBuffer = createMutableSolarCycleBuffer();
 
   const stepUpdate = (deltaTime: number): void => {
-    time += deltaTime;
-    const camX = resolveCameraX(resolvedRenderEngine ?? engineOrContext);
-    const screenLeft = camX - screenW / 2;
+    const isReducedMotion = accessibilitySystem.isReducedMotion();
+    const isPaused = resolveIsParallaxSkyPaused(engineOrContext, options);
+    const effectiveDeltaTime = isPaused || isReducedMotion ? 0 : deltaTime;
+    time += effectiveDeltaTime;
 
-    // Atualiza corpos celestes
-    updateCelestialElements(celestial, camX, screenLeft, screenW, time);
+    const camX = resolveCameraX(resolvedRenderEngine ?? engineOrContext);
+    const currentScreenW = resolvedRenderEngine
+      ? resolvedRenderEngine.getDimensions().width || screenW
+      : typeof legacyEngineContext?.width === "function"
+        ? legacyEngineContext.width()
+        : screenW;
+    const screenLeft = camX - currentScreenW / 2;
+
+    const solarSnapshot = options?.getSolarSnapshot
+      ? options.getSolarSnapshot(camX)
+      : evaluateSolarCycleState(
+          { distanceInMeters: camX, elapsedSeconds: 0, isReducedMotion },
+          localSolarBuffer
+        );
+
+    // Atualiza corpos celestes (Sol projetado do snapshot; Lua, estrelas e pôr do sol preservados)
+    updateCelestialElements(
+      celestial,
+      camX,
+      screenLeft,
+      currentScreenW,
+      time,
+      solarSnapshot,
+      isReducedMotion
+    );
 
     // Nuvens em paralaxe
-    const wrapWidth = screenW * 1.5;
+    const wrapWidth = currentScreenW * 1.5;
     const cloudCountLen = clouds.length;
     for (let i = 0; i < cloudCountLen; i++) {
       const c = clouds[i];
@@ -108,7 +175,7 @@ export function setupParallaxSkySystem(
     }
 
     // Aves marinhas
-    updateSkyBirds(birds, deltaTime, time);
+    updateSkyBirds(birds, effectiveDeltaTime, time);
   };
 
   let unregisterTicker: () => void;
@@ -135,7 +202,10 @@ export function setupParallaxSkySystem(
     };
   }
 
+  let isDestroyed = false;
   const destroy = (): void => {
+    if (isDestroyed) return;
+    isDestroyed = true;
     unregisterTicker();
     bakedTextureCache.forEach((tex: unknown) => {
       if (
@@ -152,6 +222,10 @@ export function setupParallaxSkySystem(
     if (celestial.moon.disk.destroy) celestial.moon.disk.destroy();
     if (celestial.moon.halo.destroy) celestial.moon.halo.destroy();
     celestial.moon.reflections.forEach((mr) => mr.destroy && mr.destroy());
+    celestial.sun.disk.destroy?.();
+    celestial.sun.rim.destroy?.();
+    celestial.sun.halo.destroy?.();
+    celestial.sun.reflections.forEach((sr) => sr.destroy && sr.destroy());
     birds.forEach((b) => {
       if (b.body.destroy) b.body.destroy();
       if (b.wingLeft.destroy) b.wingLeft.destroy();
@@ -165,6 +239,7 @@ export function setupParallaxSkySystem(
     stars: celestial.stars,
     birds,
     moon: celestial.moon,
+    sun: celestial.sun,
     sunsetBands: celestial.sunsetBands,
     destroy,
   };

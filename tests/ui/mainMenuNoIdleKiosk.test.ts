@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createMainMenu } from "../../src/ui/mainMenu";
 
 describe("mainMenu — remoção do modo descanso / demonstração automática", () => {
   beforeEach(() => {
@@ -7,9 +8,7 @@ describe("mainMenu — remoção do modo descanso / demonstração automática",
     localStorage.setItem("micro_splash_highscore", "32395");
   });
 
-  it("permanece aberto indefinidamente após > 60s de inatividade sem chamar go('kiosk')", async () => {
-    const { createMainMenu } = await import("../../src/ui/mainMenu");
-
+  it("permanece aberto indefinidamente após > 60s de inatividade sem chamar go('kiosk')", () => {
     const updateCallbacks: Array<() => void> = [];
     const createdNodes: Array<{
       onUpdate: ReturnType<typeof vi.fn>;

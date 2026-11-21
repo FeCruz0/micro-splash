@@ -4,9 +4,11 @@
 
 import { GAME_CONFIG } from "../../config";
 import type { IRenderEngine } from "../../engine/contracts/INTERFACE_CONTRACTS";
-import type { SkyRenderObject, StarData } from "./skyTypes";
+import type { SkyRenderObject, StarData, SunSkyElements } from "./skyTypes";
 import { createSkyObject } from "./skyObjectRenderer";
 import { calculateAsymmetricTransitionFactor } from "../biomeTransitionSystem";
+import type { SolarCycleSnapshot } from "../solarCycleSystem";
+import { createSunElements, updateSunElements } from "./sunRenderer";
 
 export interface CelestialSystemElements {
   sunsetBands: SkyRenderObject[];
@@ -16,6 +18,7 @@ export interface CelestialSystemElements {
     halo: SkyRenderObject;
     reflections: SkyRenderObject[];
   };
+  sun: SunSkyElements;
 }
 
 export const MOON_REFLECTION_CONFIGS = [
@@ -46,7 +49,7 @@ export function createCelestialElements(
       type: "rect",
       x: -screenW / 2,
       y: cfg.y,
-      width: screenW * 2.2,
+      width: Math.max(screenW * 2.2, 2400),
       height: cfg.h,
       color: cfg.col,
       opacity: 0,
@@ -128,6 +131,7 @@ export function createCelestialElements(
       halo: moonHalo,
       reflections: moonReflections,
     },
+    sun: createSunElements(engineOrContext, textureCache),
   };
 }
 
@@ -136,8 +140,14 @@ export function updateCelestialElements(
   camX: number,
   screenLeft: number,
   screenW: number,
-  time: number
+  time: number,
+  solarSnapshot?: Readonly<SolarCycleSnapshot>,
+  isReducedMotion: boolean = false
 ): void {
+  if (solarSnapshot) {
+    updateSunElements(elements.sun, solarSnapshot, screenLeft, screenW, time, isReducedMotion);
+  }
+
   // A. Por do Sol (alinhado a 4.200-5.800m e 11.000-13.000m)
   const sunsetIntensity = calculateAsymmetricTransitionFactor(camX, 4400, 5600, 11000, 12400);
 

@@ -29,6 +29,9 @@ import { audioSystem } from "../systems/audioSystem";
 import { setupBreachSystem } from "../systems/breachSystem";
 import { setupLightRaysSystem } from "../systems/lightRaysSystem";
 import { setupParallaxSkySystem } from "../systems/parallaxSkySystem";
+import { createSolarCycleController, type SolarCycleSnapshot } from "../systems/solarCycleSystem";
+import { resetOceanColorsCache } from "../systems/oceanEnvironment";
+import { accessibilitySystem } from "../systems/accessibilitySystem";
 import { setupBenthicFloorSystem } from "../systems/benthicFloorSystem";
 import { setupOceanFloorSystem } from "../systems/oceanFloorSystem";
 import { setupOilSpillSystem } from "../systems/oilSpillSystem";
@@ -509,6 +512,10 @@ export function createGameScene(
       k.onSceneLeave(() => {
         spatialGrid.clear();
         entityFamilyTicker.clear();
+        presentationMode.destroy();
+        if (k.debug && k.debug.paused) {
+          k.debug.paused = false;
+        }
         if (typeof particlePool.destroy === "function") {
           particlePool.destroy();
         }
@@ -533,12 +540,44 @@ export function createGameScene(
       setupOceanCurrentsSystem(k, playerController, obstacleData?.currentZones);
       setupCanyonSystem(k);
       setupOceanFloorSystem(k);
-      setupLightRaysSystem(k);
-      const parallaxSkySystem = setupParallaxSkySystem(k);
+      resetOceanColorsCache();
+
+      // Controlador solar por instância de cena: atualizado 1x por frame no SystemRunner (TASK-SOLAR-4)
+      const solarCycleController = createSolarCycleController({
+        initialDistanceInMeters: resolveCameraX(k),
+        isReducedMotion: accessibilitySystem.isReducedMotion(),
+      });
+      const isSceneDidacticPaused = (): boolean => presentationMode.isDidacticPaused();
+      const getSceneSolarSnapshot = (cameraXPosition: number): Readonly<SolarCycleSnapshot> => {
+        const currentSnapshot = solarCycleController.getSnapshot();
+        const isReducedMotion = accessibilitySystem.isReducedMotion();
+        // Se ocorrer teletransporte síncrono fora do SystemRunner (ex.: teclas 1-5 em pausa), sincroniza a distância sem avançar o tempo
+        if (
+          Number.isFinite(cameraXPosition) &&
+          Math.abs(cameraXPosition - currentSnapshot.distanceInMeters) > 1e-4
+        ) {
+          return solarCycleController.setDistance(cameraXPosition, { isReducedMotion });
+        }
+        return currentSnapshot;
+      };
+
+      const lightRaysSystem = setupLightRaysSystem(k, {
+        getSolarSnapshot: getSceneSolarSnapshot,
+        isPaused: isSceneDidacticPaused,
+      });
+      const parallaxSkySystem = setupParallaxSkySystem(k, {
+        getSolarSnapshot: getSceneSolarSnapshot,
+        isPaused: isSceneDidacticPaused,
+      });
       k.onSceneLeave(() => {
+        if (typeof lightRaysSystem?.destroy === "function") {
+          lightRaysSystem.destroy();
+        }
         if (typeof parallaxSkySystem?.destroy === "function") {
           parallaxSkySystem.destroy();
         }
+        solarCycleController.reset(0);
+        resetOceanColorsCache();
       });
       setupBenthicFloorSystem(k);
       setupOilSpillSystem(k, playerController);
@@ -824,7 +863,21 @@ export function createGameScene(
         { id: "spatial_and_biome_culling" }
       );
 
-      // Fase 6: RENDER & UI
+      // Fase 6: RENDER & UI — 6.1 Atualização única do ciclo solar híbrido após o rastreamento autoritativo da câmera
+      systemRunner.register(
+        "render",
+        (dt) => {
+          if (isGameFinished) return;
+          const authoritativeCameraX = resolveCameraX(k);
+          solarCycleController.update(dt, authoritativeCameraX, {
+            isPaused: presentationMode.isDidacticPaused(),
+            isReducedMotion: accessibilitySystem.isReducedMotion(),
+          });
+        },
+        { id: "solar_cycle_update", priority: -10 }
+      );
+
+      // Fase 6: RENDER & UI — 6.2 Superfície, Backdrop e Telemetria
       systemRunner.register(
         "render",
         (dt) => {
@@ -917,18 +970,33 @@ export function createGameScene(
 
       // 7. Loop Principal da Cena de Jogo (Fases canônicas via SystemRunner)
       updateGameLoopHandler = (deltaTimeInSeconds: number) => {
-        if (k.debug && k.debug.paused) {
-          k.debug.paused = false;
-        }
-
         if (isGameFinished) {
           return;
         }
 
-        // Se estiver em Pausa Didática (Modo Apresentação F16), congela física e atualiza o painel
+        // Se estiver em Pausa Didática (Modo Apresentação F16), congela física/tempo solar e atualiza o painel
         if (presentationMode.isDidacticPaused()) {
+          const pausedPlayerX = playerController.gameObj.pos.x;
+          const pausedCameraX = resolveCameraX(k);
+          const pausedScreenWidth = typeof k.width === "function" ? k.width() : 1280;
+          const pausedScreenHeight = typeof k.height === "function" ? k.height() : 720;
+          solarCycleController.setDistance(pausedCameraX, {
+            isReducedMotion: accessibilitySystem.isReducedMotion(),
+          });
+          waterSurface.updatePosition(pausedCameraX);
+          sceneBackdrop.update(
+            pausedPlayerX,
+            pausedCameraX,
+            pausedScreenWidth,
+            pausedScreenHeight,
+            waterSurface
+          );
           presentationMode.update();
           return;
+        }
+
+        if (k.debug && k.debug.paused) {
+          k.debug.paused = false;
         }
         presentationMode.update();
 
