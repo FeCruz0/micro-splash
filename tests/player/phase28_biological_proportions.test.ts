@@ -159,9 +159,9 @@ describe("FASE 28: Proporcionalidade Biológica & Redesenho de Entidades", () =>
           if (spriteComp.name === "cachalote_bg") {
             scales["cachalote"] = scaleComp ? scaleComp.scale : 1.0;
           } else if (spriteComp.name === "jubarte_bg") {
-            if (posComp && posComp.x === 25800) {
+            if (posComp && posComp.x === 27450) {
               scales["mother"] = scaleComp ? scaleComp.scale : 1.0;
-            } else if (posComp && posComp.x === 25848) {
+            } else if (posComp && posComp.x === 27498) {
               scales["calf"] = scaleComp ? scaleComp.scale : 1.0;
             }
           }

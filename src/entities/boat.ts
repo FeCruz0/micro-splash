@@ -4,13 +4,16 @@ import { getParticlePool } from "../systems/particlePool";
 import { getEntityFamilyTicker } from "../systems/entityFamilyTicker";
 import {
   resolveInitializedRenderEngine,
+  type IGraphicsNode,
   type IRenderEngine,
 } from "../engine/contracts/INTERFACE_CONTRACTS";
 import { resolveWorldRenderContainer } from "../engine/adapters/RenderEngineAdapter";
 import {
   createNativeCircleNode,
+  createNativePolygonNode,
   createNativeRectNode,
-  type NativeVisualObjectAdapter,
+  NativeVisualObjectAdapter,
+  registerNativeSceneUpdate,
 } from "../engine/adapters/NativeRenderNodeFactory";
 
 export interface BoatVector2D {
@@ -54,6 +57,236 @@ function createBoatColorValue<TColor = unknown>(
   return typeof k.rgb === "function" ? k.rgb(red, green, blue) : [red, green, blue];
 }
 
+const boatTextureCache = new WeakMap<IRenderEngine, Map<string, unknown>>();
+
+export function clearBoatTextureCache(engine?: IRenderEngine): void {
+  if (engine) {
+    boatTextureCache.delete(engine);
+  }
+}
+
+/**
+ * Desenha o Barco de Resgate 16-bits facetado em coordenadas positivas [0..112, 0..84]:
+ * - Casco branco naval com proa afilada à direita, popa escalonada à esquerda e sombreamento lateral
+ * - Faixas diagonais de salvamento integradas ao casco (laranja e azul marinho)
+ * - Cabine detalhada com teto sombreado, vigias ciano e mastro vertical
+ */
+export function drawRescueBoatMesh(gfx: IGraphicsNode): void {
+  // Reflexo discreto na água
+  gfx.drawRect(14, 77, 82, 4, { fill: { color: 0x0f2744, alpha: 0.35 } });
+
+  // Contorno azul marinho do casco (proa afilada à direita, popa escalonada à esquerda)
+  gfx.drawPolygon(
+    [
+      { x: 8, y: 50 },
+      { x: 108, y: 48 },
+      { x: 96, y: 76 },
+      { x: 14, y: 76 },
+      { x: 10, y: 64 },
+    ],
+    { fill: { color: 0x1e3c6e, alpha: 1 } }
+  );
+
+  // Casco branco principal e faceta de sombra inferior
+  gfx.drawPolygon(
+    [
+      { x: 11, y: 52 },
+      { x: 104, y: 50 },
+      { x: 94, y: 73 },
+      { x: 16, y: 73 },
+      { x: 12, y: 63 },
+    ],
+    { fill: { color: 0xf5f8fc, alpha: 1 } }
+  );
+  gfx.drawPolygon(
+    [
+      { x: 14, y: 66 },
+      { x: 98, y: 65 },
+      { x: 94, y: 73 },
+      { x: 16, y: 73 },
+    ],
+    { fill: { color: 0xcbd5e1, alpha: 0.9 } }
+  );
+  // Borda superior do convés
+  gfx.drawRect(11, 51, 90, 3, { fill: { color: 0xffffff, alpha: 1 } });
+
+  // Faixas diagonais de salvamento integradas ao perfil do casco
+  gfx.drawPolygon(
+    [
+      { x: 64, y: 52 },
+      { x: 78, y: 52 },
+      { x: 72, y: 73 },
+      { x: 58, y: 73 },
+    ],
+    { fill: { color: 0xf97316, alpha: 1 } }
+  );
+  gfx.drawPolygon(
+    [
+      { x: 80, y: 52 },
+      { x: 86, y: 52 },
+      { x: 80, y: 73 },
+      { x: 74, y: 73 },
+    ],
+    { fill: { color: 0x1e40af, alpha: 1 } }
+  );
+
+  // Cabine de comando detalhada com teto saliente e vigias
+  gfx.drawRect(24, 28, 36, 23, { fill: { color: 0x283750, alpha: 1 } });
+  gfx.drawRect(26, 30, 32, 21, { fill: { color: 0xd2dceb, alpha: 1 } });
+  gfx.drawRect(26, 30, 10, 21, { fill: { color: 0xa8b8cc, alpha: 1 } });
+  gfx.drawRect(22, 25, 40, 5, { fill: { color: 0xeff4f8, alpha: 1 } });
+  gfx.drawRect(31, 35, 8, 7, { fill: { color: 0x7dd3fc, alpha: 0.92 } });
+  gfx.drawRect(43, 35, 8, 7, { fill: { color: 0x7dd3fc, alpha: 0.92 } });
+
+  // Mastro vertical
+  gfx.drawRect(40, 6, 4, 20, { fill: { color: 0x324155, alpha: 1 } });
+  gfx.drawRect(41, 7, 2, 18, { fill: { color: 0xa0afc3, alpha: 1 } });
+}
+
+/**
+ * Desenha a Traineira de Pesca Artesanal 16-bits facetada em coordenadas positivas [0..84, 0..84]:
+ * - Proa afilada à esquerda, popa escalonada à direita, borda superior escalonada
+ * - Cabine com volume, mastro, lança do guincho, carretel, rede pendente e boias na linha d'água
+ */
+export function drawFishingTrawlerMesh(gfx: IGraphicsNode): void {
+  // Reflexo discreto na água
+  gfx.drawRect(12, 60, 58, 4, { fill: { color: 0x101c28, alpha: 0.35 } });
+
+  // Rede artesanal pendente na popa (parcialmente submersa)
+  gfx.drawPolygon(
+    [
+      { x: 52, y: 46 },
+      { x: 68, y: 46 },
+      { x: 74, y: 76 },
+      { x: 56, y: 78 },
+    ],
+    { fill: { color: 0x375046, alpha: 0.78 } }
+  );
+  gfx.drawPolygon(
+    [
+      { x: 54, y: 48 },
+      { x: 66, y: 48 },
+      { x: 71, y: 74 },
+      { x: 58, y: 75 },
+    ],
+    { fill: { color: 0x4b7d5f, alpha: 0.7 } }
+  );
+
+  // Contorno externo do casco da traineira (proa afilada à esquerda, borda escalonada)
+  gfx.drawPolygon(
+    [
+      { x: 4, y: 36 },
+      { x: 24, y: 36 },
+      { x: 26, y: 40 },
+      { x: 72, y: 40 },
+      { x: 70, y: 60 },
+      { x: 16, y: 60 },
+      { x: 10, y: 50 },
+    ],
+    { fill: { color: 0x212f3d, alpha: 1 } }
+  );
+
+  // Casco superior (madeira/aço naval escuro) e realce de borda
+  gfx.drawPolygon(
+    [
+      { x: 7, y: 38 },
+      { x: 23, y: 38 },
+      { x: 25, y: 42 },
+      { x: 69, y: 42 },
+      { x: 68, y: 53 },
+      { x: 13, y: 53 },
+    ],
+    { fill: { color: 0x34495e, alpha: 1 } }
+  );
+  gfx.drawRect(7, 38, 16, 3, { fill: { color: 0x4d6b88, alpha: 1 } });
+  gfx.drawRect(25, 42, 44, 2, { fill: { color: 0x4d6b88, alpha: 1 } });
+
+  // Faixa anti-incrustante na linha d'água
+  gfx.drawPolygon(
+    [
+      { x: 13, y: 53 },
+      { x: 68, y: 53 },
+      { x: 67, y: 58 },
+      { x: 17, y: 58 },
+    ],
+    { fill: { color: 0xb43228, alpha: 1 } }
+  );
+
+  // Cabine de comando com volume e vigia iluminada
+  gfx.drawRect(18, 22, 22, 19, { fill: { color: 0x283746, alpha: 1 } });
+  gfx.drawRect(20, 24, 18, 17, { fill: { color: 0xe1e6eb, alpha: 1 } });
+  gfx.drawRect(20, 24, 6, 17, { fill: { color: 0xb8c4d0, alpha: 1 } });
+  gfx.drawRect(17, 20, 24, 4, { fill: { color: 0xf4f7fa, alpha: 1 } });
+  gfx.drawRect(27, 27, 7, 6, { fill: { color: 0x78c8f0, alpha: 0.9 } });
+
+  // Mastro vertical, lança inclinada do guincho e carretel na popa
+  gfx.drawRect(40, 10, 4, 32, { fill: { color: 0x323c46, alpha: 1 } });
+  gfx.drawRect(41, 11, 2, 30, { fill: { color: 0x828c96, alpha: 1 } });
+  gfx.drawPolygon(
+    [
+      { x: 42, y: 20 },
+      { x: 62, y: 34 },
+      { x: 60, y: 37 },
+      { x: 41, y: 23 },
+    ],
+    { fill: { color: 0xa0783c, alpha: 1 } }
+  );
+  // Carretel / guincho
+  gfx.drawRect(53, 33, 8, 8, { fill: { color: 0xb4641e, alpha: 1 } });
+  gfx.drawRect(55, 35, 4, 4, { fill: { color: 0x3c3c41, alpha: 1 } });
+
+  // Boias flutuadoras na rede pendente
+  gfx.drawRect(56, 58, 5, 4, { fill: { color: 0xf58c28, alpha: 1 } });
+  gfx.drawRect(66, 62, 5, 4, { fill: { color: 0xf58c28, alpha: 1 } });
+  gfx.drawRect(61, 70, 5, 4, { fill: { color: 0xf5be28, alpha: 1 } });
+}
+
+function getOrBakeBoatTexture(
+  engine: IRenderEngine,
+  cacheKey: string,
+  drawMesh: (gfx: IGraphicsNode) => void
+): unknown | null {
+  const eng = engine as unknown as {
+    createGraphics?: (id?: string) => IGraphicsNode;
+    generateTexture?: (
+      target: unknown,
+      options?: { resolution?: number; scaleMode?: "nearest" | "linear" }
+    ) => unknown;
+  };
+  if (typeof eng.createGraphics !== "function" || typeof eng.generateTexture !== "function") {
+    return null;
+  }
+
+  let cache = boatTextureCache.get(engine);
+  if (!cache) {
+    cache = new Map<string, unknown>();
+    boatTextureCache.set(engine, cache);
+  }
+  const existing = cache.get(cacheKey) as { destroyed?: boolean } | undefined;
+  if (existing && !existing.destroyed) {
+    return existing;
+  }
+
+  try {
+    const tempGfx = eng.createGraphics(`boat_bake_${cacheKey}`);
+    drawMesh(tempGfx);
+    const tex = eng.generateTexture(tempGfx, {
+      resolution: 0.5,
+      scaleMode: "nearest",
+    });
+    if (typeof tempGfx.destroy === "function") {
+      tempGfx.destroy();
+    }
+    if (tex) {
+      cache.set(cacheKey, tex);
+      return tex;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function createNativeBoatVisuals<TColor = unknown>(
   k: BoatEngineContext<TColor>,
   resolvedNativeRenderEngine: IRenderEngine,
@@ -64,11 +297,71 @@ function createNativeBoatVisuals<TColor = unknown>(
   beacon: NativeVisualObjectAdapter;
 } {
   const worldRenderContainer = resolveWorldRenderContainer(resolvedNativeRenderEngine);
-  const boat = createNativeRectNode(k, resolvedNativeRenderEngine, worldRenderContainer, {
+  const bakedTexture = getOrBakeBoatTexture(
+    resolvedNativeRenderEngine,
+    "rescue_boat_v1",
+    drawRescueBoatMesh
+  );
+
+  if (bakedTexture) {
+    const boatSpriteNode = resolvedNativeRenderEngine.createSprite(
+      bakedTexture,
+      "rescue_boat_sprite"
+    );
+    boatSpriteNode.setAnchor(0.1, 0.9);
+    const boat = new NativeVisualObjectAdapter({
+      renderNode: boatSpriteNode,
+      resolvedNativeRenderEngine,
+      options: {
+        identifier: "rescue_boat_hull",
+        positionX: targetPos.x - 300,
+        positionY: GAME_CONFIG.SEA_LEVEL + 8,
+        zIndex: 50,
+      },
+      width: 94,
+      height: 30,
+      isSpriteNode: true,
+      updateRegistrar: (callback) =>
+        registerNativeSceneUpdate(k, resolvedNativeRenderEngine, callback),
+    });
+    worldRenderContainer.addChild(boatSpriteNode);
+
+    const flag = createNativeRectNode(k, resolvedNativeRenderEngine, boatSpriteNode, {
+      identifier: "rescue_boat_flag",
+      width: 14,
+      height: 9,
+      cornerRadius: 1,
+      positionX: 33,
+      positionY: -68,
+      fillColor: [34, 197, 94],
+    });
+    createNativeRectNode(k, resolvedNativeRenderEngine, flag.getRenderNode(), {
+      identifier: "rescue_boat_flag_gold",
+      width: 5,
+      height: 4,
+      positionX: 4,
+      positionY: 2.5,
+      fillColor: [250, 204, 21],
+    });
+    const beacon = createNativeCircleNode(k, resolvedNativeRenderEngine, boatSpriteNode, {
+      identifier: "rescue_boat_beacon",
+      radius: 4.5,
+      positionX: 31,
+      positionY: -47,
+      fillColor: [255, 0, 0],
+    });
+    return { boat, flag, beacon };
+  }
+
+  // Fallback vetorial nativo sem renderer (ex.: harness headless) com casco facetado
+  const boat = createNativePolygonNode(k, resolvedNativeRenderEngine, worldRenderContainer, {
     identifier: "rescue_boat_hull",
-    width: 94,
-    height: 30,
-    cornerRadius: 5,
+    points: [
+      { x: 0, y: -28 },
+      { x: 96, y: -30 },
+      { x: 86, y: 0 },
+      { x: 4, y: 0 },
+    ],
     positionX: targetPos.x - 300,
     positionY: GAME_CONFIG.SEA_LEVEL + 8,
     fillColor: [245, 248, 252],
@@ -77,6 +370,8 @@ function createNativeBoatVisuals<TColor = unknown>(
     anchor: "botleft",
     zIndex: 50,
   });
+  boat.width = 94;
+  boat.height = 30;
   const boatRenderNode = boat.getRenderNode();
 
   // Faixa diagonal de salvamento laranja e azul de contraste
@@ -370,11 +665,47 @@ function createNativeFishingTrawlerVisuals<TColor = unknown>(
   baseWaterY: number
 ): NativeVisualObjectAdapter {
   const worldRenderContainer = resolveWorldRenderContainer(resolvedNativeRenderEngine);
-  const trawler = createNativeRectNode(k, resolvedNativeRenderEngine, worldRenderContainer, {
+  const bakedTrawlerTexture = getOrBakeBoatTexture(
+    resolvedNativeRenderEngine,
+    "fishing_trawler_v1",
+    drawFishingTrawlerMesh
+  );
+
+  if (bakedTrawlerTexture) {
+    const trawlerSpriteNode = resolvedNativeRenderEngine.createSprite(
+      bakedTrawlerTexture,
+      "fishing_trawler_sprite"
+    );
+    trawlerSpriteNode.setAnchor(0.1, 0.72);
+    const trawler = new NativeVisualObjectAdapter({
+      renderNode: trawlerSpriteNode,
+      resolvedNativeRenderEngine,
+      options: {
+        identifier: "fishing_trawler_hull",
+        positionX,
+        positionY: baseWaterY,
+        zIndex: -2,
+        tags: ["fishing_trawler", TAGS.OBSTACLE, "ship"],
+      },
+      width: 60,
+      height: 20,
+      isSpriteNode: true,
+      updateRegistrar: (callback) =>
+        registerNativeSceneUpdate(k, resolvedNativeRenderEngine, callback),
+    });
+    worldRenderContainer.addChild(trawlerSpriteNode);
+    return trawler;
+  }
+
+  // Fallback vetorial nativo sem renderer (harness headless) com proa afilada
+  const trawler = createNativePolygonNode(k, resolvedNativeRenderEngine, worldRenderContainer, {
     identifier: "fishing_trawler_hull",
-    width: 60,
-    height: 20,
-    cornerRadius: 4,
+    points: [
+      { x: -4, y: -22 },
+      { x: 60, y: -18 },
+      { x: 58, y: 0 },
+      { x: 6, y: 0 },
+    ],
     positionX,
     positionY: baseWaterY,
     fillColor: [52, 73, 94],
@@ -384,6 +715,8 @@ function createNativeFishingTrawlerVisuals<TColor = unknown>(
     zIndex: -2,
     tags: ["fishing_trawler", TAGS.OBSTACLE, "ship"],
   });
+  trawler.width = 60;
+  trawler.height = 20;
   const trawlerRenderNode = trawler.getRenderNode();
 
   // Faixa anti-incrustante e cabine

@@ -49,11 +49,17 @@ export function updateBenthicMotion(options: {
     fish.obj.hidden = false;
 
     const swimCycle = time * fish.swimSpeed * 2.2 + fish.phase;
-    fish.obj.angle = Math.sin(swimCycle) * 6.5;
-    fish.obj.pos.x = fish.basePos.x + Math.sin(time * fish.swimSpeed + fish.phase) * 22;
+    const horizontalPhase = time * fish.swimSpeed + fish.phase;
+    const horizontalVelocity = Math.cos(horizontalPhase);
+    const prevSign = fish.obj.scale && fish.obj.scale.x < 0 ? -1 : 1;
+    const facingSign =
+      Math.abs(horizontalVelocity) > 0.08 ? (horizontalVelocity >= 0 ? 1 : -1) : prevSign;
+
+    fish.obj.angle = facingSign * Math.sin(swimCycle) * 6.5;
+    fish.obj.pos.x = fish.basePos.x + Math.sin(horizontalPhase) * 22;
     fish.obj.pos.y = fish.basePos.y + Math.cos(swimCycle * 0.8) * 8;
     if (fish.obj.scale) {
-      fish.obj.scale.x = 1.0 + Math.sin(swimCycle * 2) * 0.05;
+      fish.obj.scale.x = facingSign * (1.0 + Math.sin(swimCycle * 2) * 0.05);
       fish.obj.scale.y = 1.0 - Math.sin(swimCycle * 2) * 0.03;
     }
   }

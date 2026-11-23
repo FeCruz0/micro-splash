@@ -8,10 +8,14 @@ import { getRandomFloat, getRandomInteger } from "../utils/random";
 import { getSpatialCullingManager, type CullableTargetObject } from "./spatialCullingSystem";
 import { getSpatialGrid } from "./spatialHashGrid";
 import { resolveInitializedRenderEngine } from "../engine/contracts/INTERFACE_CONTRACTS";
-import type { ISpriteNode } from "../engine/contracts/INTERFACE_CONTRACTS";
+import type { IGraphicsNode, ISpriteNode } from "../engine/contracts/INTERFACE_CONTRACTS";
 import { getParticlePool } from "./particlePool";
 import { getEntityFamilyTicker } from "./entityFamilyTicker";
 import { resolveWorldRenderContainer } from "../engine/adapters/RenderEngineAdapter";
+import {
+  NativeVisualObjectAdapter,
+  registerNativeSceneUpdate,
+} from "../engine/adapters/NativeRenderNodeFactory";
 
 function resolveCameraX(engineOrContext: unknown): number {
   if (
@@ -77,6 +81,127 @@ export interface ShipNoiseEngineContext<
   shake?: (amount: number) => void;
 }
 
+/**
+ * Desenha proceduralmente o Navio Cargueiro 16-bits facetado em coordenadas positivas [0..300, 0..104]:
+ * - Proa angulada à direita (x=248..296) e popa escalonada à esquerda (x=6..48)
+ * - Casco com volume facetado, linha d'água anti-incrustante e reflexo discreto na Costa Urbana
+ * - Ponte de comando multi-nível, chaminé industrial, radar e contêineres empilhados com sombreamento
+ */
+export function drawCargoShipMesh(gfx: IGraphicsNode): void {
+  // 1. Reflexo discreto na água abaixo da quilha
+  gfx.drawRect(22, 97, 250, 5, { fill: { color: 0x0c131d, alpha: 0.35 } });
+
+  // 2. Contorno externo do casco (proa angulada à direita, popa escalonada à esquerda)
+  gfx.drawPolygon(
+    [
+      { x: 6, y: 52 },
+      { x: 296, y: 50 },
+      { x: 288, y: 74 },
+      { x: 272, y: 97 },
+      { x: 26, y: 97 },
+      { x: 18, y: 88 },
+      { x: 8, y: 76 },
+    ],
+    { fill: { color: 0x161922, alpha: 1 } }
+  );
+
+  // 3. Casco superior (aço naval escuro com facetas claras e sombreadas)
+  gfx.drawPolygon(
+    [
+      { x: 9, y: 54 },
+      { x: 292, y: 52 },
+      { x: 285, y: 77 },
+      { x: 12, y: 77 },
+    ],
+    { fill: { color: 0x3c4150, alpha: 1 } }
+  );
+  // Realce na borda da amurada / castelo de proa
+  gfx.drawRect(10, 54, 280, 4, { fill: { color: 0x5a6275, alpha: 1 } });
+  gfx.drawPolygon(
+    [
+      { x: 248, y: 48 },
+      { x: 294, y: 48 },
+      { x: 292, y: 54 },
+      { x: 248, y: 54 },
+    ],
+    { fill: { color: 0x697389, alpha: 1 } }
+  );
+  // Sombra de popa
+  gfx.drawRect(10, 58, 36, 19, { fill: { color: 0x2a2e3a, alpha: 1 } });
+
+  // 4. Linha d'água anti-incrustante (vermelho naval com sombra inferior)
+  gfx.drawPolygon(
+    [
+      { x: 12, y: 77 },
+      { x: 285, y: 77 },
+      { x: 270, y: 95 },
+      { x: 27, y: 95 },
+      { x: 19, y: 86 },
+    ],
+    { fill: { color: 0xa02323, alpha: 1 } }
+  );
+  gfx.drawRect(14, 77, 268, 3, { fill: { color: 0xc43737, alpha: 1 } });
+  gfx.drawRect(27, 89, 243, 6, { fill: { color: 0x6b1515, alpha: 0.9 } });
+
+  // Detalhe de âncora na proa e vigias iluminadas
+  gfx.drawRect(270, 62, 6, 6, { fill: { color: 0xcfd8dc, alpha: 0.9 } });
+  for (let w = 0; w < 9; w++) {
+    gfx.drawRect(44 + w * 24, 63, 6, 4, { fill: { color: 0xffe678, alpha: 0.95 } });
+  }
+
+  // 5. Popa escalonada, chaminé e ponte de comando (x: 18..86)
+  // Chaminé industrial com faixa e topo de fuligem
+  gfx.drawRect(22, 16, 20, 38, { fill: { color: 0x161922, alpha: 1 } });
+  gfx.drawRect(24, 18, 16, 36, { fill: { color: 0xb43232, alpha: 1 } });
+  gfx.drawRect(20, 14, 24, 6, { fill: { color: 0x28282c, alpha: 1 } });
+  gfx.drawRect(24, 24, 16, 4, { fill: { color: 0xeb8c34, alpha: 1 } });
+
+  // Superestrutura / Ponte de comando
+  gfx.drawRect(44, 26, 40, 28, { fill: { color: 0x161922, alpha: 1 } });
+  gfx.drawRect(46, 28, 36, 26, { fill: { color: 0xdce4ec, alpha: 1 } });
+  gfx.drawRect(46, 28, 12, 26, { fill: { color: 0xaeb9c7, alpha: 1 } });
+  gfx.drawRect(42, 22, 44, 7, { fill: { color: 0xeff4f8, alpha: 1 } });
+  // Janelas da ponte de comando
+  gfx.drawRect(58, 24, 24, 4, { fill: { color: 0x7dd3fc, alpha: 0.95 } });
+  gfx.drawRect(54, 34, 6, 4, { fill: { color: 0xffe678, alpha: 0.9 } });
+  gfx.drawRect(66, 34, 6, 4, { fill: { color: 0xffe678, alpha: 0.9 } });
+  // Mastro de radar e luz de navegação
+  gfx.drawRect(62, 8, 3, 14, { fill: { color: 0x8f9bad, alpha: 1 } });
+  gfx.drawRect(56, 12, 15, 2, { fill: { color: 0xcfd8dc, alpha: 1 } });
+  gfx.drawRect(62, 6, 3, 3, { fill: { color: 0xef4444, alpha: 1 } });
+
+  // 6. Contêineres empilhados com facetas de luz/sombra e nervuras (x: 92..242)
+  const containers: ReadonlyArray<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    main: number;
+    light: number;
+    dark: number;
+  }> = [
+    { x: 94, y: 38, w: 36, h: 16, main: 0x2d5f9b, light: 0x4580c4, dark: 0x1d416d },
+    { x: 132, y: 38, w: 38, h: 16, main: 0xc34b2d, light: 0xe0694b, dark: 0x8d321c },
+    { x: 172, y: 38, w: 34, h: 16, main: 0x288c78, light: 0x3eb39c, dark: 0x1b6254 },
+    { x: 208, y: 38, w: 34, h: 16, main: 0xd49a3a, light: 0xebb556, dark: 0x9b6e22 },
+    // Segunda fileira superior
+    { x: 104, y: 24, w: 34, h: 14, main: 0xc34b2d, light: 0xe0694b, dark: 0x8d321c },
+    { x: 140, y: 24, w: 36, h: 14, main: 0x288c78, light: 0x3eb39c, dark: 0x1b6254 },
+    { x: 178, y: 24, w: 32, h: 14, main: 0x2d5f9b, light: 0x4580c4, dark: 0x1d416d },
+  ];
+
+  for (const c of containers) {
+    gfx.drawRect(c.x - 1, c.y - 1, c.w + 2, c.h + 1, { fill: { color: 0x161922, alpha: 1 } });
+    gfx.drawRect(c.x, c.y, c.w, c.h, { fill: { color: c.main, alpha: 1 } });
+    gfx.drawRect(c.x, c.y, c.w, 3, { fill: { color: c.light, alpha: 1 } });
+    gfx.drawRect(c.x, c.y + 3, 6, c.h - 3, { fill: { color: c.dark, alpha: 0.7 } });
+    // Nervura vertical sutil
+    gfx.drawRect(c.x + Math.floor(c.w / 2), c.y + 3, 2, c.h - 4, {
+      fill: { color: c.dark, alpha: 0.45 },
+    });
+  }
+}
+
 export function setupShipNoiseSystem<
   TDestroyable = unknown,
   TColor = unknown,
@@ -84,6 +209,7 @@ export function setupShipNoiseSystem<
 >(k: ShipNoiseEngineContext<TDestroyable, TColor, TVec>, playerController: PlayerController) {
   let isSystemActive = true;
   const allShipBodies: { pos: { x: number; y: number }; hidden?: boolean }[] = [];
+  const nativeShipAdapters: NativeVisualObjectAdapter[] = [];
   const cullingManager = getSpatialCullingManager();
   const spatialGrid = getSpatialGrid();
   const engineContext = resolveInitializedRenderEngine(k);
@@ -108,22 +234,7 @@ export function setupShipNoiseSystem<
   ) {
     try {
       const tempShip = engineContext.createGraphics("cargo_ship_bake");
-      tempShip.drawRoundedRect(-140, -25, 280, 50, 12, {
-        fill: { color: [60, 65, 80], alpha: 0.95 },
-      });
-      tempShip.drawRect(-140, 6, 280, 14, { fill: { color: [160, 35, 35], alpha: 1 } });
-      for (let w = 0; w < 9; w++) {
-        tempShip.drawRoundedRect(-100 + w * 25 - 3, -12, 6, 4, 1, {
-          fill: { color: [255, 230, 120], alpha: 0.9 },
-        });
-      }
-      tempShip.drawRect(65 - 17.5, -45 - 22.5, 35, 45, {
-        fill: { color: [180, 50, 50], alpha: 1 },
-      });
-      tempShip.drawRect(65 - 21, -67 - 5, 42, 10, { fill: { color: [40, 40, 44], alpha: 1 } });
-      tempShip.drawRoundedRect(-85, -40, 32, 15, 2, { fill: { color: [45, 95, 155], alpha: 1 } });
-      tempShip.drawRoundedRect(-50, -44, 36, 19, 2, { fill: { color: [195, 75, 45], alpha: 1 } });
-      tempShip.drawRoundedRect(-10, -38, 30, 13, 2, { fill: { color: [40, 140, 120], alpha: 1 } });
+      drawCargoShipMesh(tempShip);
 
       bakedCargoShipTexture = engineContext.generateTexture(tempShip, {
         resolution: 0.5,
@@ -187,23 +298,81 @@ export function setupShipNoiseSystem<
   ];
 
   ships.forEach((shipData) => {
-    // Casco do Navio Cargueiro (Proporção industrial imponente: 280×50px)
-    const shipComponents: unknown[] = [
-      k.rect(280, 50, { radius: 12 }),
-      k.pos(shipData.initialXPosition, GAME_CONFIG.SEA_LEVEL),
-      k.color(60, 65, 80),
-      k.opacity(0.88),
-      k.anchor("center"),
-      k.z(-2),
-      TAGS.OBSTACLE,
-      "ship",
-      "cargo_ship",
-    ];
-    if (k.outline) {
-      shipComponents.push(k.outline(2.5, k.rgb(180, 50, 50)));
-    }
+    let ship: ShipGameObject<TColor>;
+    let nativeShipAdapter: NativeVisualObjectAdapter | null = null;
 
-    const ship = k.add(shipComponents) as ShipGameObject<TColor>;
+    if (
+      engineContext &&
+      bakedCargoShipTexture &&
+      typeof engineContext.createSprite === "function"
+    ) {
+      // Caminho nativo PixiJS v8: Sprite único com textura pré-bakeada compartilhada (zero casco duplicado)
+      const worldContainer = resolveWorldRenderContainer(engineContext);
+      const shipSpriteNode = engineContext.createSprite(
+        bakedCargoShipTexture,
+        `cargo_ship_${shipData.initialXPosition}`
+      );
+      shipSpriteNode.setAnchor(0.5, 0.78);
+      nativeShipAdapter = new NativeVisualObjectAdapter({
+        renderNode: shipSpriteNode,
+        resolvedNativeRenderEngine: engineContext,
+        options: {
+          identifier: `cargo_ship_${shipData.initialXPosition}`,
+          positionX: shipData.initialXPosition,
+          positionY: GAME_CONFIG.SEA_LEVEL,
+          scaleX: shipData.movementDirection,
+          scaleY: 1,
+          opacity: 1,
+          zIndex: -2,
+          visible: true,
+          tags: [TAGS.OBSTACLE, "ship", "cargo_ship"],
+        },
+        width: 280,
+        height: 50,
+        isSpriteNode: true,
+        updateRegistrar: (callback) => registerNativeSceneUpdate(k, engineContext, callback),
+      });
+      worldContainer.addChild(shipSpriteNode);
+      nativeShipAdapters.push(nativeShipAdapter);
+      ship = nativeShipAdapter as unknown as ShipGameObject<TColor>;
+    } else {
+      // Casco do Navio Cargueiro (Caminho legado para mocks sem renderer)
+      const shipComponents: unknown[] = [
+        k.rect(280, 50, { radius: 12 }),
+        k.pos(shipData.initialXPosition, GAME_CONFIG.SEA_LEVEL),
+        k.color(60, 65, 80),
+        k.opacity(0.88),
+        k.anchor("center"),
+        k.z(-2),
+        TAGS.OBSTACLE,
+        "ship",
+        "cargo_ship",
+      ];
+      if (k.outline) {
+        shipComponents.push(k.outline(2.5, k.rgb(180, 50, 50)));
+      }
+
+      ship = k.add(shipComponents) as ShipGameObject<TColor>;
+
+      // Linha de flutuação (faixa vermelha na metade inferior do casco)
+      ship.add([k.rect(280, 14), k.pos(0, 16), k.color(160, 35, 35), k.anchor("center"), k.z(-2)]);
+
+      // Janelas de convés (9 vigias industriais)
+      for (let w = 0; w < 9; w++) {
+        ship.add([
+          k.rect(6, 4, { radius: 1 }),
+          k.pos(-100 + w * 25, -10),
+          k.color(255, 230, 120),
+          k.opacity(0.9),
+          k.anchor("center"),
+          k.z(-2),
+        ]);
+      }
+
+      // Chaminé monumental (corpo 35×45px + anel de topo escuro 42×10px)
+      ship.add([k.rect(35, 45), k.pos(65, -45), k.color(180, 50, 50), k.anchor("center"), k.z(-2)]);
+      ship.add([k.rect(42, 10), k.pos(65, -67), k.color(40, 40, 44), k.anchor("center"), k.z(-2)]);
+    }
 
     allShipBodies.push(ship);
     cullingManager?.registerEntity(ship as unknown as CullableTargetObject, () => ship.pos.x);
@@ -215,25 +384,6 @@ export function setupShipNoiseSystem<
         maxY: GAME_CONFIG.SEA_LEVEL + 25,
       });
     }
-
-    // Linha de flutuação (faixa vermelha na metade inferior do casco)
-    ship.add([k.rect(280, 14), k.pos(0, 16), k.color(160, 35, 35), k.anchor("center"), k.z(-2)]);
-
-    // Janelas de convés (9 vigias industriais)
-    for (let w = 0; w < 9; w++) {
-      ship.add([
-        k.rect(6, 4, { radius: 1 }),
-        k.pos(-100 + w * 25, -10),
-        k.color(255, 230, 120),
-        k.opacity(0.9),
-        k.anchor("center"),
-        k.z(-2),
-      ]);
-    }
-
-    // Chaminé monumental (corpo 35×45px + anel de topo escuro 42×10px)
-    ship.add([k.rect(35, 45), k.pos(65, -45), k.color(180, 50, 50), k.anchor("center"), k.z(-2)]);
-    ship.add([k.rect(42, 10), k.pos(65, -67), k.color(40, 40, 44), k.anchor("center"), k.z(-2)]);
 
     let noiseTimer = 0;
     let trashEjectTimer = getRandomFloat(3.0, 7.0);
@@ -248,6 +398,11 @@ export function setupShipNoiseSystem<
         shipData.movementDirection = -1;
       } else if (ship.pos.x <= shipData.minX) {
         shipData.movementDirection = 1;
+      }
+
+      // Orienta a proa na direção de patrulha sem alterar rota ou colisões
+      if (nativeShipAdapter) {
+        nativeShipAdapter.scale.x = shipData.movementDirection;
       }
 
       // Culling Lógico por Distância da Câmera (Active Simulation Window: camX - screenWidth - 600 .. camX + screenWidth + 600)
@@ -542,6 +697,15 @@ export function setupShipNoiseSystem<
 
   const destroy = () => {
     deactivate();
+    for (let i = 0; i < nativeShipAdapters.length; i++) {
+      nativeShipAdapters[i].destroy();
+    }
+    nativeShipAdapters.length = 0;
+    for (let r = 0; r < pooledNoiseRings.length; r++) {
+      pooledNoiseRings[r].active = false;
+      pooledNoiseRings[r].sprite.destroy();
+    }
+    pooledNoiseRings.length = 0;
     if (
       bakedCargoShipTexture &&
       typeof (bakedCargoShipTexture as { destroy?: (b?: boolean) => void }).destroy === "function"

@@ -8,6 +8,7 @@ import { getSpatialCullingManager, type CullableTargetObject } from "./spatialCu
 import { getEntityFamilyTicker } from "./entityFamilyTicker";
 import {
   resolveInitializedRenderEngine,
+  type IGraphicsNode,
   type IRenderEngine,
 } from "../engine/contracts/INTERFACE_CONTRACTS";
 import { resolveWorldRenderContainer } from "../engine/adapters/RenderEngineAdapter";
@@ -16,6 +17,7 @@ import {
   createNativeContainerNode,
   createNativePolygonNode,
   createNativeRectNode,
+  NativeVisualObjectAdapter,
   registerNativeSceneUpdate,
 } from "../engine/adapters/NativeRenderNodeFactory";
 
@@ -72,6 +74,118 @@ export interface DolphinEngineContext<
  * @param k - Instância do contexto agnóstico do motor.
  * @param playerController - Controlador físico da baleia do jogador.
  */
+const dolphinTextureCache = new WeakMap<IRenderEngine, unknown>();
+
+/**
+ * Desenha o Golfinho-Rotador 16-bits facetado em coordenadas positivas [0..42, 0..22]:
+ * - Rostro alongado, dorso curvo sombreado, nadadeira dorsal falcada,
+ *   nadadeira peitoral, pedúnculo estreito, cauda bifurcada e ventre claro.
+ */
+export function drawDolphin16BitMesh(gfx: IGraphicsNode): void {
+  // Corpo fusiforme principal + rostro alongado + pedúnculo caudal
+  gfx.drawPolygon(
+    [
+      { x: 7, y: 10 },
+      { x: 16, y: 7 },
+      { x: 27, y: 7 },
+      { x: 34, y: 10 },
+      { x: 40, y: 11 },
+      { x: 40, y: 13 },
+      { x: 33, y: 13 },
+      { x: 27, y: 15 },
+      { x: 15, y: 15 },
+      { x: 7, y: 13 },
+    ],
+    { fill: { color: 0x446c94, alpha: 1 } }
+  );
+
+  // Realce dorsal hidrodinâmico
+  gfx.drawPolygon(
+    [
+      { x: 13, y: 8 },
+      { x: 28, y: 7 },
+      { x: 32, y: 9 },
+      { x: 14, y: 10 },
+    ],
+    { fill: { color: 0x5e8ec0, alpha: 0.9 } }
+  );
+
+  // Ventre claro contrastante
+  gfx.drawPolygon(
+    [
+      { x: 12, y: 13 },
+      { x: 29, y: 12 },
+      { x: 32, y: 14 },
+      { x: 25, y: 16 },
+      { x: 14, y: 15 },
+    ],
+    { fill: { color: 0xe1eef8, alpha: 1 } }
+  );
+
+  // Nadadeira dorsal falcada
+  gfx.drawPolygon(
+    [
+      { x: 17, y: 8 },
+      { x: 22, y: 2 },
+      { x: 25, y: 2 },
+      { x: 23, y: 8 },
+    ],
+    { fill: { color: 0x34587c, alpha: 1 } }
+  );
+
+  // Nadadeira peitoral
+  gfx.drawPolygon(
+    [
+      { x: 22, y: 13 },
+      { x: 26, y: 14 },
+      { x: 21, y: 19 },
+      { x: 19, y: 16 },
+    ],
+    { fill: { color: 0x34587c, alpha: 1 } }
+  );
+
+  // Nadadeira caudal bifurcada (flukes)
+  gfx.drawPolygon(
+    [
+      { x: 8, y: 11 },
+      { x: 3, y: 6 },
+      { x: 6, y: 11 },
+      { x: 2, y: 17 },
+      { x: 8, y: 13 },
+    ],
+    { fill: { color: 0x34587c, alpha: 1 } }
+  );
+}
+
+function getOrBakeDolphinTexture(engine: IRenderEngine): unknown | null {
+  const eng = engine as unknown as {
+    createGraphics?: (id?: string) => IGraphicsNode;
+    generateTexture?: (
+      target: unknown,
+      options?: { resolution?: number; scaleMode?: "nearest" | "linear" }
+    ) => unknown;
+  };
+  if (typeof eng.createGraphics !== "function" || typeof eng.generateTexture !== "function") {
+    return null;
+  }
+  const existing = dolphinTextureCache.get(engine) as { destroyed?: boolean } | undefined;
+  if (existing && !existing.destroyed) return existing;
+
+  try {
+    const tempGfx = eng.createGraphics("dolphin_16bit_bake");
+    drawDolphin16BitMesh(tempGfx);
+    const tex = eng.generateTexture(tempGfx, { resolution: 0.5, scaleMode: "nearest" });
+    if (typeof tempGfx.destroy === "function") tempGfx.destroy();
+    if (tex) {
+      dolphinTextureCache.set(engine, tex);
+      return tex;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function setupDolphinDraftingSystem<
   TDestroyable = unknown,
   TColor = unknown,
@@ -144,6 +258,11 @@ export function setupDolphinDraftingSystem<
 
   const podDraftingStatus = [false, false, false];
 
+  const bakedDolphinTexture =
+    resolvedNativeRenderEngine && nativeWorldContainer
+      ? getOrBakeDolphinTexture(resolvedNativeRenderEngine)
+      : null;
+
   POD_ROUTES.forEach((route, podIndex) => {
     const dolphins: Array<{
       obj: DolphinGameObject;
@@ -163,90 +282,119 @@ export function setupDolphinDraftingSystem<
       let tail: DolphinGameObject;
 
       if (resolvedNativeRenderEngine && nativeWorldContainer) {
-        const dolphinContainer = createNativeContainerNode(
-          k,
-          resolvedNativeRenderEngine,
-          nativeWorldContainer,
-          {
-            identifier: "dolphin_body_container",
-            positionX: route.initialX + off.x,
-            positionY: GAME_CONFIG.SEA_LEVEL + route.depth + off.y,
-            scaleX: route.initialDir,
-            scaleY: 1,
-            zIndex: 11,
-            tags: ["dolphin"],
-          }
-        );
+        if (bakedDolphinTexture) {
+          const spriteNode = resolvedNativeRenderEngine.createSprite(
+            bakedDolphinTexture,
+            "dolphin_16bit_sprite"
+          );
+          spriteNode.setAnchor(0.5, 0.5);
+          const dolphinAdapter = new NativeVisualObjectAdapter({
+            renderNode: spriteNode,
+            resolvedNativeRenderEngine,
+            options: {
+              identifier: "dolphin_16bit_sprite",
+              positionX: route.initialX + off.x,
+              positionY: GAME_CONFIG.SEA_LEVEL + route.depth + off.y,
+              scaleX: route.initialDir,
+              scaleY: 1,
+              zIndex: 11,
+              tags: ["dolphin"],
+            },
+            width: 42,
+            height: 22,
+            isSpriteNode: true,
+            updateRegistrar: (callback) =>
+              registerNativeSceneUpdate(k, resolvedNativeRenderEngine, callback),
+          });
+          nativeWorldContainer.addChild(spriteNode);
+          dolphin = dolphinAdapter as unknown as DolphinGameObject;
+          tail = { angle: 0 } as unknown as DolphinGameObject;
+        } else {
+          const dolphinContainer = createNativeContainerNode(
+            k,
+            resolvedNativeRenderEngine,
+            nativeWorldContainer,
+            {
+              identifier: "dolphin_body_container",
+              positionX: route.initialX + off.x,
+              positionY: GAME_CONFIG.SEA_LEVEL + route.depth + off.y,
+              scaleX: route.initialDir,
+              scaleY: 1,
+              zIndex: 11,
+              tags: ["dolphin"],
+            }
+          );
 
-        createNativeRectNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
-          identifier: "dolphin_fusiform_body",
-          width: 28,
-          height: 9,
-          cornerRadius: 4,
-          fillColor: [68, 108, 148],
-          anchor: "center",
-        });
-        createNativeRectNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
-          identifier: "dolphin_belly",
-          width: 20,
-          height: 3.2,
-          cornerRadius: 1.5,
-          positionX: -1,
-          positionY: 2.5,
-          fillColor: [225, 238, 248],
-          anchor: "center",
-        });
-        createNativeRectNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
-          identifier: "dolphin_rostrum",
-          width: 5.5,
-          height: 2.5,
-          cornerRadius: 1,
-          positionX: 15.5,
-          positionY: 0.8,
-          fillColor: [68, 108, 148],
-          anchor: "center",
-        });
-        createNativePolygonNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
-          identifier: "dolphin_dorsal_fin",
-          points: [
-            { x: 0, y: 0 },
-            { x: -5, y: -6 },
-            { x: -9, y: 0 },
-          ],
-          positionX: 1,
-          positionY: -4.5,
-          fillColor: [52, 88, 124],
-        });
-        createNativePolygonNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
-          identifier: "dolphin_pectoral_fin",
-          points: [
-            { x: 0, y: 0 },
-            { x: -4, y: 5 },
-            { x: -7, y: 1.5 },
-          ],
-          positionX: 5,
-          positionY: 3,
-          fillColor: [52, 88, 124],
-        });
-        const tailNode = createNativePolygonNode(
-          k,
-          resolvedNativeRenderEngine,
-          dolphinContainer.renderNode,
-          {
-            identifier: "dolphin_tail_flukes",
+          createNativeRectNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
+            identifier: "dolphin_fusiform_body",
+            width: 28,
+            height: 9,
+            cornerRadius: 4,
+            fillColor: [68, 108, 148],
+            anchor: "center",
+          });
+          createNativeRectNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
+            identifier: "dolphin_belly",
+            width: 20,
+            height: 3.2,
+            cornerRadius: 1.5,
+            positionX: -1,
+            positionY: 2.5,
+            fillColor: [225, 238, 248],
+            anchor: "center",
+          });
+          createNativeRectNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
+            identifier: "dolphin_rostrum",
+            width: 5.5,
+            height: 2.5,
+            cornerRadius: 1,
+            positionX: 15.5,
+            positionY: 0.8,
+            fillColor: [68, 108, 148],
+            anchor: "center",
+          });
+          createNativePolygonNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
+            identifier: "dolphin_dorsal_fin",
             points: [
               { x: 0, y: 0 },
-              { x: -5, y: -5 },
-              { x: -5, y: 5 },
+              { x: -5, y: -6 },
+              { x: -9, y: 0 },
             ],
-            positionX: -14,
-            positionY: 0,
+            positionX: 1,
+            positionY: -4.5,
             fillColor: [52, 88, 124],
-          }
-        );
+          });
+          createNativePolygonNode(k, resolvedNativeRenderEngine, dolphinContainer.renderNode, {
+            identifier: "dolphin_pectoral_fin",
+            points: [
+              { x: 0, y: 0 },
+              { x: -4, y: 5 },
+              { x: -7, y: 1.5 },
+            ],
+            positionX: 5,
+            positionY: 3,
+            fillColor: [52, 88, 124],
+          });
+          const tailNode = createNativePolygonNode(
+            k,
+            resolvedNativeRenderEngine,
+            dolphinContainer.renderNode,
+            {
+              identifier: "dolphin_tail_flukes",
+              points: [
+                { x: 0, y: 0 },
+                { x: -5, y: -5 },
+                { x: -5, y: 5 },
+              ],
+              positionX: -14,
+              positionY: 0,
+              fillColor: [52, 88, 124],
+            }
+          );
 
-        dolphin = dolphinContainer as unknown as DolphinGameObject;
-        tail = tailNode as unknown as DolphinGameObject;
+          dolphin = dolphinContainer as unknown as DolphinGameObject;
+          tail = tailNode as unknown as DolphinGameObject;
+        }
       } else {
         // Corpo fusiforme do golfinho (proporção biológica 28x9px em relação à jubarte de 108px)
         dolphin = legacyContext.add([

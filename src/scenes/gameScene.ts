@@ -536,7 +536,10 @@ export function createGameScene(
       // 3. Inicializa os Sistemas dos 5 Biomas e Correntezas Oceânicas Procedurais
       setupIceSurfaceSystem(k, playerController);
       setupBackgroundFaunaSystem(k);
-      setupShipNoiseSystem(k, playerController);
+      const shipNoiseSystem = setupShipNoiseSystem(k, playerController);
+      k.onSceneLeave(() => {
+        shipNoiseSystem.destroy();
+      });
       setupOceanCurrentsSystem(k, playerController, obstacleData?.currentZones);
       setupCanyonSystem(k);
       setupOceanFloorSystem(k);

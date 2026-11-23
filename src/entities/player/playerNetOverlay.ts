@@ -90,6 +90,7 @@ export interface NetOverlaySpriteNode {
 
 export interface WhaleNetOverlayController {
   readonly netOverlaySprite: NetOverlaySpriteNode | null;
+  readonly rearNetOverlaySprite: NetOverlaySpriteNode | null;
   update(
     isTrapped: boolean,
     baleia: PlayerGameObject,
@@ -104,6 +105,8 @@ export const NET_16BIT_PALETTE = {
   SHADOW_DARK: 0x11171a, // Sombra escura de contorno duplo (4px)
   ROPE_LIGHT: 0xf5e6c8, // Corda clara de alto contraste (2px)
   GHOST_CYAN: 0x48c9b0, // Ciano fantasma de rede de pesca (2px)
+  REAR_ROPE: 0x9e9278, // Corda traseira sombreada (profundidade 3D)
+  REAR_CYAN: 0x2a8a7a, // Ciano traseiro sombreado (profundidade 3D)
   KNOT_SQUARE: 0xf5e6c8, // Nós quadrados 3x3px
   CABLE_MAIN: 0xf5e6c8, // Cabo de tensão grosso
   CABLE_ACCENT: 0x48c9b0, // Realce de cabo de tensão
@@ -222,8 +225,15 @@ export function drawRetro16BitNetMesh(gfx: IGraphicsNode | NetGraphicsContext): 
   const centerX = 68;
   const centerY = 27;
 
-  // 1. 6 Laços de envoltório (cintas transversais anatômicas) de -34 a +36
-  const loopOffsetsX = [-34, -20, -6, 8, 22, 36];
+  // 1. 6 Laços de envoltório (cintas transversais anatômicas) de -34 a +36 com leve irregularidade orgânica
+  const loopSpecs: ReadonlyArray<{ ox: number; ySkew: number }> = [
+    { ox: -34, ySkew: 0 },
+    { ox: -20, ySkew: -1 },
+    { ox: -6, ySkew: 1 },
+    { ox: 8, ySkew: -1 },
+    { ox: 22, ySkew: 0 },
+    { ox: 36, ySkew: 1 },
+  ];
   const loopCoords: Array<{
     ox: number;
     cx: number;
@@ -233,20 +243,42 @@ export function drawRetro16BitNetMesh(gfx: IGraphicsNode | NetGraphicsContext): 
     height: number;
   }> = [];
 
-  for (const ox of loopOffsetsX) {
+  for (const spec of loopSpecs) {
+    const ox = spec.ox;
     const bounds = getWhaleBodyBounds(ox);
     const cx = centerX + ox;
-    const startY = Math.round(centerY + bounds.topY);
-    const endY = Math.round(centerY + bounds.bottomY);
+    const startY = Math.round(centerY + bounds.topY + spec.ySkew * 0.5);
+    const endY = Math.round(centerY + bounds.bottomY + spec.ySkew * 0.5);
     const midY = Math.round((startY + endY) / 2);
     const height = endY - startY;
 
     loopCoords.push({ ox, cx, startY, midY, endY, height });
 
     // Desenha arco transversal em 2 segmentos com deslocamento em 2px no centro (+2px para frente)
-    // para conferir volume cilíndrico 3D à jubarte
+    // para conferir volume cilíndrico 3D à jubarte e sombra discreta de contato no corpo
     if (typeof gfx.drawPolygon === "function") {
-      // Sombra escura
+      // Sombra de contato discreta sobre a pele da baleia
+      drawQuadStrip(
+        gfx,
+        cx + 1,
+        startY + 1,
+        cx + 3,
+        midY + 1,
+        5,
+        NET_16BIT_PALETTE.SHADOW_DARK,
+        0.42
+      );
+      drawQuadStrip(
+        gfx,
+        cx + 3,
+        midY + 1,
+        cx + 1,
+        endY + 1,
+        5,
+        NET_16BIT_PALETTE.SHADOW_DARK,
+        0.42
+      );
+      // Contorno escuro
       drawQuadStrip(gfx, cx, startY, cx + 2, midY, 4, NET_16BIT_PALETTE.SHADOW_DARK, 1.0);
       drawQuadStrip(gfx, cx + 2, midY, cx, endY, 4, NET_16BIT_PALETTE.SHADOW_DARK, 1.0);
       // Corda clara
@@ -571,7 +603,7 @@ export function drawRetro16BitNetMesh(gfx: IGraphicsNode | NetGraphicsContext): 
     }
   }
 
-  // 7. 4 Chumbos cinzas (5x5 px em 0x90A4AE) acompanhando a curva ventral bottomY(x)
+  // 7. 4 Chumbos cinzas (5x5 px em 0x90A4AE) com reflexo metálico facetado acompanhando a curva ventral bottomY(x)
   const sinkerOffsetsX = [-24, -8, 10, 26];
   for (const sox of sinkerOffsetsX) {
     const sBounds = getWhaleBodyBounds(sox);
@@ -587,6 +619,139 @@ export function drawRetro16BitNetMesh(gfx: IGraphicsNode | NetGraphicsContext): 
       gfx.drawRect(scx - 2.5, scy - 2.5, 5, 5, {
         fill: { color: NET_16BIT_PALETTE.LEAD_SINKER, alpha: 1.0 },
       });
+      // Reflexo metálico facetado 16-bit (2x2 px em 0xCFD8DC)
+      gfx.drawRect(scx - 2, scy - 2, 2, 2, {
+        fill: { color: NET_16BIT_PALETTE.LEAD_SPECULAR, alpha: 1.0 },
+      });
+    }
+  }
+}
+
+/**
+ * Desenha proceduralmente a camada traseira da Ghost Net 16-bits (zIndex inferior ao da baleia):
+ * - Trechos de malha e arcos que contornam o lado oposto do dorso e ventre
+ * - Pontas soltas e segmentos arrastados atrás do pedúnculo e nadadeira caudal
+ * - Tons sombreados para criar separação espacial 3D entre frente e verso da armadilha
+ */
+export function drawRear16BitNetMesh(gfx: IGraphicsNode | NetGraphicsContext): void {
+  const centerX = 68;
+  const centerY = 27;
+  const rearLoopOffsetsX = [-34, -20, -6, 8, 22, 36];
+
+  // 1. Arcos traseiros envolvendo dorsal e ventral ligeiramente deslocados para trás (-2px)
+  for (let i = 0; i < rearLoopOffsetsX.length; i++) {
+    const ox = rearLoopOffsetsX[i];
+    const bounds = getWhaleBodyBounds(ox);
+    const cx = centerX + ox - 2;
+    const topY = Math.round(centerY + bounds.topY - 3);
+    const bottomY = Math.round(centerY + bounds.bottomY + 3);
+    const midY = Math.round((topY + bottomY) / 2);
+
+    if (typeof gfx.drawPolygon === "function") {
+      drawQuadStrip(gfx, cx, topY, cx - 2, midY, 4, NET_16BIT_PALETTE.SHADOW_DARK, 0.9);
+      drawQuadStrip(gfx, cx - 2, midY, cx, bottomY, 4, NET_16BIT_PALETTE.SHADOW_DARK, 0.9);
+      const rearColor = i % 2 === 0 ? NET_16BIT_PALETTE.REAR_ROPE : NET_16BIT_PALETTE.REAR_CYAN;
+      drawQuadStrip(gfx, cx, topY, cx - 2, midY, 2, rearColor, 0.9);
+      drawQuadStrip(gfx, cx - 2, midY, cx, bottomY, 2, rearColor, 0.9);
+    }
+  }
+
+  // 2. Cabos traseiros de ligação acima do dorso e abaixo do ventre
+  for (let i = 0; i < rearLoopOffsetsX.length - 1; i++) {
+    const ox1 = rearLoopOffsetsX[i];
+    const ox2 = rearLoopOffsetsX[i + 1];
+    const b1 = getWhaleBodyBounds(ox1);
+    const b2 = getWhaleBodyBounds(ox2);
+    const x1 = centerX + ox1 - 2;
+    const x2 = centerX + ox2 - 2;
+
+    if (typeof gfx.drawPolygon === "function") {
+      drawQuadStrip(
+        gfx,
+        x1,
+        Math.round(centerY + b1.topY - 2),
+        x2,
+        Math.round(centerY + b2.topY - 2),
+        3,
+        NET_16BIT_PALETTE.SHADOW_DARK,
+        0.75
+      );
+      drawQuadStrip(
+        gfx,
+        x1,
+        Math.round(centerY + b1.topY - 2),
+        x2,
+        Math.round(centerY + b2.topY - 2),
+        1.5,
+        NET_16BIT_PALETTE.REAR_CYAN,
+        0.85
+      );
+      drawQuadStrip(
+        gfx,
+        x1,
+        Math.round(centerY + b1.bottomY + 2),
+        x2,
+        Math.round(centerY + b2.bottomY + 2),
+        3,
+        NET_16BIT_PALETTE.SHADOW_DARK,
+        0.75
+      );
+      drawQuadStrip(
+        gfx,
+        x1,
+        Math.round(centerY + b1.bottomY + 2),
+        x2,
+        Math.round(centerY + b2.bottomY + 2),
+        1.5,
+        NET_16BIT_PALETTE.REAR_ROPE,
+        0.85
+      );
+    }
+  }
+
+  // 3. Segmentos rasgados e pontas soltas arrastadas atrás da cauda (x = 8..34)
+  const tailX = centerX - 34;
+  const tailY = centerY;
+  if (typeof gfx.drawPolygon === "function") {
+    const trailingSegments: ReadonlyArray<{
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+    }> = [
+      {
+        x1: tailX,
+        y1: tailY - 2,
+        x2: tailX - 24,
+        y2: tailY - 9,
+        color: NET_16BIT_PALETTE.REAR_CYAN,
+      },
+      {
+        x1: tailX - 8,
+        y1: tailY - 4,
+        x2: tailX - 26,
+        y2: tailY - 1,
+        color: NET_16BIT_PALETTE.REAR_ROPE,
+      },
+      {
+        x1: tailX,
+        y1: tailY + 3,
+        x2: tailX - 22,
+        y2: tailY + 10,
+        color: NET_16BIT_PALETTE.REAR_ROPE,
+      },
+      {
+        x1: tailX - 10,
+        y1: tailY + 4,
+        x2: tailX - 25,
+        y2: tailY + 5,
+        color: NET_16BIT_PALETTE.REAR_CYAN,
+      },
+    ];
+    for (const seg of trailingSegments) {
+      drawQuadStrip(gfx, seg.x1, seg.y1, seg.x2, seg.y2, 3, NET_16BIT_PALETTE.SHADOW_DARK, 0.95);
+      drawQuadStrip(gfx, seg.x1, seg.y1, seg.x2, seg.y2, 1.5, seg.color, 0.95);
     }
   }
 }
@@ -624,10 +789,11 @@ export function resolveRenderEngine(engineContext?: unknown): IRenderEngine | nu
   return resolveInitializedRenderEngine(globalEngine);
 }
 
-/**
- * Cria a textura 16-bits estática pré-gerada (bake imediato em coordenadas positivas e descarte de Graphics).
- */
-export function create16BitNetTexture(engineContext: unknown): unknown | null {
+function bakeNetTexture(
+  engineContext: unknown,
+  drawMesh: (gfx: IGraphicsNode | NetGraphicsContext) => void,
+  graphicsId: string
+): unknown | null {
   const engine = resolveRenderEngine(engineContext) ?? (engineContext as NetOverlayEngineContext);
   const engObj = engine as unknown as {
     createGraphics?: (id?: string) => unknown;
@@ -645,8 +811,8 @@ export function create16BitNetTexture(engineContext: unknown): unknown | null {
   }
 
   try {
-    const tempGfx = engObj.createGraphics("whale_net_mesh_bake") as NetGraphicsContext;
-    drawRetro16BitNetMesh(tempGfx);
+    const tempGfx = engObj.createGraphics(graphicsId) as NetGraphicsContext;
+    drawMesh(tempGfx);
 
     const bakedTexture = engObj.generateTexture(tempGfx, {
       resolution: 0.5,
@@ -664,21 +830,52 @@ export function create16BitNetTexture(engineContext: unknown): unknown | null {
 }
 
 /**
- * Inicializa o Sprite de Overlay de Rede 16-bits de alto contraste acoplado à baleia:
- * - alpha = 1.0
- * - zIndex = 999 (estritamente superior a todas as partes do corpo da baleia)
- * - Fundo 100% transparente (vazado), revelando >= 80% do corpo azul da baleia
- * - Dimensões 25% maiores que a caixa da entidade (136x54) bakeadas nativamente na textura
- * - Âncora centralizada (0.5, 0.5) sobre tronco e cauda com espelhamento horizontal (scale.x)
- * - Sem chamada concorrente a setSize(136, 54) com setScale para não sobrescrever a escala da textura
- * - Acoplamento direto no container nativo da baleia com sortableChildren = true ou na camada de mundo via k.add()
- * - Animação de restrição física no onUpdate com tensão da malha (time * 16)
+ * Cria a textura 16-bits estática pré-gerada da camada frontal (bake imediato em coordenadas positivas e descarte de Graphics).
+ */
+export function create16BitNetTexture(engineContext: unknown): unknown | null {
+  return bakeNetTexture(engineContext, drawRetro16BitNetMesh, "whale_net_mesh_bake");
+}
+
+/**
+ * Cria a textura 16-bits estática pré-gerada da camada traseira (malha atrás do corpo e pontas soltas na cauda).
+ */
+export function create16BitRearNetTexture(engineContext: unknown): unknown | null {
+  return bakeNetTexture(engineContext, drawRear16BitNetMesh, "whale_net_rear_mesh_bake");
+}
+
+function configureOverlaySpriteNode(spriteNode: NetOverlaySpriteNode, zIndex: number): void {
+  if (typeof spriteNode.setAnchor === "function") {
+    spriteNode.setAnchor(0.5, 0.5);
+  }
+  if (typeof spriteNode.setVisible === "function") {
+    spriteNode.setVisible(false);
+  }
+  spriteNode.visible = false;
+  spriteNode.alpha = 1.0;
+  spriteNode.opacity = 1.0;
+  if (typeof spriteNode.setOpacity === "function") {
+    spriteNode.setOpacity(1.0);
+  }
+  if (typeof spriteNode.setZIndex === "function") {
+    spriteNode.setZIndex(zIndex);
+  }
+  spriteNode.zIndex = zIndex;
+  spriteNode.z = zIndex;
+}
+
+/**
+ * Inicializa o Sprite de Overlay de Rede 16-bits de alto contraste em duas camadas (traseira e frontal):
+ * - Camada traseira com zIndex estritamente inferior ao da baleia (atrás do corpo)
+ * - Camada frontal com zIndex estritamente superior ao da baleia (sobre o corpo)
+ * - Sem dupla aplicação de escala/espelhamento quando filho do container da baleia
+ * - Rotação sincronizada e offset girado corretamente quando irmão no worldContainer
  */
 export function setupWhaleNetOverlay(
   engineContext: NetOverlayEngineContext | IRenderEngine | unknown,
   baleia: PlayerGameObject
 ): WhaleNetOverlayController {
   let netOverlaySprite: NetOverlaySpriteNode | null = null;
+  let rearNetOverlaySprite: NetOverlaySpriteNode | null = null;
   let isChildAttachedToContainer = false;
 
   const isExplicitEngine =
@@ -691,44 +888,25 @@ export function setupWhaleNetOverlay(
     : resolveRenderEngine(engineContext);
   const targetEngine = activeEngine ?? (engineContext as NetOverlayEngineContext);
 
-  // 1. Tenta pré-bake da textura 16-bits via IRenderEngine
-  const bakedTexture = create16BitNetTexture(targetEngine);
+  // 1. Tenta pré-bake das texturas 16-bits frontal e traseira via IRenderEngine
+  const bakedFrontTexture = create16BitNetTexture(targetEngine);
+  const bakedRearTexture = create16BitRearNetTexture(targetEngine);
 
   const engSpriteCreator = targetEngine as unknown as {
     createSprite?: (tex: unknown, id?: string) => NetOverlaySpriteNode;
+    getWorldContainer?: () => { addChild?: (node: unknown) => void; sortableChildren?: boolean };
     getStageRoot?: () => { addChild?: (node: unknown) => void };
   };
 
-  if (bakedTexture && typeof engSpriteCreator.createSprite === "function") {
+  if (bakedFrontTexture && typeof engSpriteCreator.createSprite === "function") {
     try {
-      const spriteNode = engSpriteCreator.createSprite(bakedTexture, "whale_net_overlay");
+      const spriteNode = engSpriteCreator.createSprite(bakedFrontTexture, "whale_net_overlay");
+      const rearSpriteNode = bakedRearTexture
+        ? engSpriteCreator.createSprite(bakedRearTexture, "whale_net_overlay_rear")
+        : null;
 
-      // Âncora centralizada
-      if (typeof spriteNode.setAnchor === "function") {
-        spriteNode.setAnchor(0.5, 0.5);
-      }
-
-      // Inicialmente invisível
-      if (typeof spriteNode.setVisible === "function") {
-        spriteNode.setVisible(false);
-      }
-      spriteNode.visible = false;
-
-      // Hierarquia e Opacidade: alpha = 1.0 e zIndex = 999 (superior a todas as partes do corpo da baleia)
-      spriteNode.alpha = 1.0;
-      spriteNode.opacity = 1.0;
-      if (typeof spriteNode.setOpacity === "function") {
-        spriteNode.setOpacity(1.0);
-      }
-
-      if (typeof spriteNode.setZIndex === "function") {
-        spriteNode.setZIndex(999);
-      }
-      spriteNode.zIndex = 999;
-      spriteNode.z = 999;
-
-      // Tenta acoplar diretamente como filho do container nativo da baleia (Pixi)
       const baleiaWithNodes = baleia as unknown as {
+        spriteNode?: { getZIndex?: () => number; getRotation?: () => number };
         node?: unknown;
         _pixiNode?: unknown;
         getNativeNode?: () => unknown;
@@ -736,47 +914,92 @@ export function setupWhaleNetOverlay(
         sortableChildren?: boolean;
       };
 
-      const nativeBaleia = (baleiaWithNodes.node ??
-        baleiaWithNodes._pixiNode ??
-        (typeof baleiaWithNodes.getNativeNode === "function"
-          ? baleiaWithNodes.getNativeNode()
-          : baleiaWithNodes)) as {
-        addChild?: (child: unknown) => void;
-        sortableChildren?: boolean;
-      };
+      const whaleZIndex =
+        typeof baleiaWithNodes.spriteNode?.getZIndex === "function"
+          ? baleiaWithNodes.spriteNode.getZIndex()
+          : typeof baleia.z === "number"
+            ? baleia.z
+            : 20;
 
-      const nativeSprite = (
-        typeof (spriteNode as unknown as { getNativeNode?: () => unknown }).getNativeNode ===
-        "function"
-          ? (spriteNode as unknown as { getNativeNode: () => unknown }).getNativeNode()
-          : spriteNode
-      ) as { zIndex?: number } | null;
+      const worldContainer =
+        typeof engSpriteCreator.getWorldContainer === "function"
+          ? engSpriteCreator.getWorldContainer()
+          : null;
 
-      if (nativeBaleia && typeof nativeBaleia.addChild === "function") {
-        if ("sortableChildren" in nativeBaleia) {
-          nativeBaleia.sortableChildren = true;
+      if (worldContainer && typeof worldContainer.addChild === "function") {
+        // Caminho nativo PixiJS: irmãos de playerSpriteNode no worldContainer
+        // Permite camada traseira atrás da baleia (whaleZIndex - 1) e frontal à frente (whaleZIndex + 1)
+        const rearZ = whaleZIndex - 1;
+        const frontZ = whaleZIndex + 1;
+        if (rearSpriteNode) {
+          configureOverlaySpriteNode(rearSpriteNode, rearZ);
+          worldContainer.addChild(rearSpriteNode);
         }
-        if (nativeSprite && typeof nativeSprite === "object") {
-          nativeSprite.zIndex = 999;
+        configureOverlaySpriteNode(spriteNode, frontZ);
+        worldContainer.addChild(spriteNode);
+        isChildAttachedToContainer = false;
+      } else {
+        // Caminho filho de container ou fallback de stageRoot
+        const frontZ = 999;
+        const rearZ = -1;
+        if (rearSpriteNode) {
+          configureOverlaySpriteNode(rearSpriteNode, rearZ);
         }
-        nativeBaleia.addChild(nativeSprite);
-        isChildAttachedToContainer = true;
-      } else if (typeof baleiaWithNodes.addChild === "function") {
-        if ("sortableChildren" in baleiaWithNodes) {
-          baleiaWithNodes.sortableChildren = true;
-        }
-        baleiaWithNodes.addChild(spriteNode);
-        isChildAttachedToContainer = true;
-      } else if (typeof engSpriteCreator.getStageRoot === "function") {
-        const stageRoot = engSpriteCreator.getStageRoot();
-        if (stageRoot && typeof stageRoot.addChild === "function") {
-          stageRoot.addChild(spriteNode);
+        configureOverlaySpriteNode(spriteNode, frontZ);
+
+        const nativeBaleia = (baleiaWithNodes.node ??
+          baleiaWithNodes._pixiNode ??
+          (typeof baleiaWithNodes.getNativeNode === "function"
+            ? baleiaWithNodes.getNativeNode()
+            : baleiaWithNodes)) as {
+          addChild?: (child: unknown) => void;
+          sortableChildren?: boolean;
+          getNativeNode?: () => unknown;
+        };
+
+        const nativeBaleiaExpectsRenderNode =
+          nativeBaleia && typeof nativeBaleia.getNativeNode === "function";
+
+        const attachChild = (childNode: NetOverlaySpriteNode, childZ: number) => {
+          const payload = nativeBaleiaExpectsRenderNode
+            ? childNode
+            : typeof childNode.getNativeNode === "function"
+              ? childNode.getNativeNode()
+              : childNode;
+          if (payload && typeof payload === "object") {
+            (payload as { zIndex?: number }).zIndex = childZ;
+          }
+          nativeBaleia.addChild!(payload);
+        };
+
+        if (nativeBaleia && typeof nativeBaleia.addChild === "function") {
+          if ("sortableChildren" in nativeBaleia) {
+            nativeBaleia.sortableChildren = true;
+          }
+          if (rearSpriteNode) attachChild(rearSpriteNode, rearZ);
+          attachChild(spriteNode, frontZ);
+          isChildAttachedToContainer = true;
+        } else if (typeof baleiaWithNodes.addChild === "function") {
+          if ("sortableChildren" in baleiaWithNodes) {
+            baleiaWithNodes.sortableChildren = true;
+          }
+          if (rearSpriteNode) baleiaWithNodes.addChild(rearSpriteNode);
+          baleiaWithNodes.addChild(spriteNode);
+          isChildAttachedToContainer = true;
+        } else if (typeof engSpriteCreator.getStageRoot === "function") {
+          const stageRoot = engSpriteCreator.getStageRoot();
+          if (stageRoot && typeof stageRoot.addChild === "function") {
+            if (rearSpriteNode) stageRoot.addChild(rearSpriteNode);
+            stageRoot.addChild(spriteNode);
+          }
         }
       }
 
       netOverlaySprite = spriteNode;
+      rearNetOverlaySprite = rearSpriteNode;
     } catch {
       netOverlaySprite = null;
+      rearNetOverlaySprite = null;
     }
   }
 
@@ -1069,16 +1292,59 @@ export function setupWhaleNetOverlay(
     netOverlaySprite = fallbackSprite;
   }
 
-  // Acopla referência pública na baleia
-  (baleia as unknown as { netOverlaySprite?: NetOverlaySpriteNode | null }).netOverlaySprite =
-    netOverlaySprite;
+  // Acopla referências públicas na baleia
+  (
+    baleia as unknown as {
+      netOverlaySprite?: NetOverlaySpriteNode | null;
+      rearNetOverlaySprite?: NetOverlaySpriteNode | null;
+    }
+  ).netOverlaySprite = netOverlaySprite;
+  (
+    baleia as unknown as {
+      rearNetOverlaySprite?: NetOverlaySpriteNode | null;
+    }
+  ).rearNetOverlaySprite = rearNetOverlaySprite;
+
+  function syncLayerVisibility(layer: NetOverlaySpriteNode | null, isVisible: boolean): void {
+    if (!layer) return;
+    if ((layer.visible ?? false) !== isVisible) {
+      layer.visible = isVisible;
+      if (typeof layer.setVisible === "function") {
+        layer.setVisible(isVisible);
+      }
+    }
+  }
+
+  function applyLayerTransform(
+    layer: NetOverlaySpriteNode | null,
+    posX: number,
+    posY: number,
+    rotationRad: number,
+    scaleX: number,
+    scaleY: number
+  ): void {
+    if (!layer) return;
+    if (typeof layer.setScale === "function") {
+      layer.setScale(scaleX, scaleY);
+    }
+    if (layer.scale) {
+      layer.scale.x = scaleX;
+      layer.scale.y = scaleY;
+    }
+    if (typeof layer.setPosition === "function") {
+      layer.setPosition(posX, posY);
+    }
+    if (typeof layer.setRotation === "function") {
+      layer.setRotation(rotationRad);
+    }
+  }
 
   /**
    * Atualização contínua com feedback físico de aprisionamento:
-   * - Tensão da malha pulsando scale.x e scale.y com Math.sin(time * 16) * 0.06
-   * - Âncora centrada sobre tronco e nadadeira caudal (offset local -20 * facingSign)
-   * - Espelhamento horizontal acompanhando scale.x da baleia
-   * - Sincronização de pos.x, pos.y, angle e hidden = !isTrapped a cada frame
+   * - Tensão da malha pulsando scale.x e scale.y com Math.sin(time * 16) * 0.05
+   * - Oscilação sutil das pontas traseiras (Math.sin(time * 10) * 0.025 rad)
+   * - Quando filho do container da baleia: herda escala, espelhamento e rotação do pai (zero duplicação)
+   * - Quando irmão no worldContainer/palco: sincroniza posição rotacionada, ângulo e escala exatamente 1x
    */
   function update(
     isTrapped: boolean,
@@ -1086,19 +1352,13 @@ export function setupWhaleNetOverlay(
     isFacingRight: boolean,
     timeInSeconds?: number
   ): void {
-    if (!netOverlaySprite) return;
+    if (!netOverlaySprite && !rearNetOverlaySprite) return;
 
-    const currentlyVisible = netOverlaySprite.visible ?? false;
-    if (currentlyVisible !== isTrapped) {
-      netOverlaySprite.visible = isTrapped;
-      if (typeof netOverlaySprite.setVisible === "function") {
-        netOverlaySprite.setVisible(isTrapped);
-      }
-    }
+    syncLayerVisibility(netOverlaySprite, isTrapped);
+    syncLayerVisibility(rearNetOverlaySprite, isTrapped);
 
     if (!isTrapped) return;
 
-    // Tempo corrente para animação in-place zero-overhead
     const time =
       typeof timeInSeconds === "number"
         ? timeInSeconds
@@ -1106,63 +1366,83 @@ export function setupWhaleNetOverlay(
           ? performance.now() / 1000
           : 0;
 
-    const facingMultiplier = isFacingRight ? 1 : -1;
+    // Tensão da Malha: pulsação de aperto Math.sin(time * 16) * 0.05
+    const tensionPulse = 1.0 + Math.sin(time * 16) * 0.05;
+    const rearTrailingSway = Math.sin(time * 10) * 0.025;
 
-    // Âncora centralizada sobre o tronco e a nadadeira caudal da baleia (offset de -20px em relação ao centro)
-    const trunkTailOffsetLocalX = -20 * facingMultiplier;
-
-    // Tensão da Malha: pulsação de aperto simétrico Math.sin(time * 16) * 0.06
-    const tensionPulse = 1.0 + Math.sin(time * 16) * 0.06;
-
-    const baseScaleX = ((targetWhale.scale as { x?: number })?.x ?? 1) * facingMultiplier;
-    const baseScaleY = (targetWhale.scale as { y?: number })?.y ?? 1;
-
-    const finalScaleX = baseScaleX * tensionPulse;
-    const finalScaleY = baseScaleY * tensionPulse;
-
-    if (typeof netOverlaySprite.setScale === "function") {
-      netOverlaySprite.setScale(finalScaleX, finalScaleY);
-    }
-    if (netOverlaySprite.scale) {
-      netOverlaySprite.scale.x = finalScaleX;
-      netOverlaySprite.scale.y = finalScaleY;
-    }
-
-    // Se for filho do container da baleia, alinha a âncora localmente sobre o tronco/cauda
     if (isChildAttachedToContainer) {
-      if (typeof netOverlaySprite.setPosition === "function") {
-        netOverlaySprite.setPosition(trunkTailOffsetLocalX, 0);
-      }
-      if (typeof netOverlaySprite.setRotation === "function") {
-        netOverlaySprite.setRotation(0);
-      }
-    } else {
-      // Se estiver no palco global ou camada de mundo, sincroniza com o centro de mundo da baleia
-      if (typeof netOverlaySprite.setPosition === "function" && targetWhale.pos) {
-        netOverlaySprite.setPosition(targetWhale.pos.x + trunkTailOffsetLocalX, targetWhale.pos.y);
-      }
-
-      if (
-        typeof netOverlaySprite.setRotation === "function" &&
-        typeof targetWhale.angle === "number"
-      ) {
-        netOverlaySprite.setRotation((targetWhale.angle * Math.PI) / 180);
-      }
+      // Pai já aplica pos, rotation, scale.x * facingMultiplier e scale.y.
+      // Aplicamos apenas o offset local (-20, 0) e o pulso de tensão (zero duplicação).
+      applyLayerTransform(netOverlaySprite, -20, 0, 0, tensionPulse, tensionPulse);
+      applyLayerTransform(
+        rearNetOverlaySprite,
+        -20,
+        0,
+        rearTrailingSway,
+        tensionPulse,
+        tensionPulse
+      );
+      return;
     }
+
+    // Irmão no worldContainer ou palco global: aplica transformação completa 1 única vez
+    const facingMultiplier = isFacingRight ? 1 : -1;
+    const whaleScaleX = (targetWhale.scale as { x?: number })?.x ?? 1;
+    const whaleScaleY = (targetWhale.scale as { y?: number })?.y ?? 1;
+
+    const spriteNodeRef = (
+      targetWhale as unknown as { spriteNode?: { getRotation?: () => number } }
+    ).spriteNode;
+    const angleInRadians =
+      typeof spriteNodeRef?.getRotation === "function"
+        ? spriteNodeRef.getRotation()
+        : typeof targetWhale.angle === "number"
+          ? (targetWhale.angle * Math.PI) / 180
+          : 0;
+
+    const localOffsetX = -20 * facingMultiplier * whaleScaleX;
+    const cosAngle = Math.cos(angleInRadians);
+    const sinAngle = Math.sin(angleInRadians);
+    const worldX = (targetWhale.pos?.x ?? 0) + localOffsetX * cosAngle;
+    const worldY = (targetWhale.pos?.y ?? 0) + localOffsetX * sinAngle;
+
+    const finalScaleX = whaleScaleX * facingMultiplier * tensionPulse;
+    const finalScaleY = whaleScaleY * tensionPulse;
+
+    applyLayerTransform(netOverlaySprite, worldX, worldY, angleInRadians, finalScaleX, finalScaleY);
+    applyLayerTransform(
+      rearNetOverlaySprite,
+      worldX,
+      worldY,
+      angleInRadians + rearTrailingSway,
+      finalScaleX,
+      finalScaleY
+    );
   }
 
   function destroy(): void {
     if (netOverlaySprite && typeof netOverlaySprite.destroy === "function") {
       netOverlaySprite.destroy();
     }
+    if (rearNetOverlaySprite && typeof rearNetOverlaySprite.destroy === "function") {
+      rearNetOverlaySprite.destroy();
+    }
     netOverlaySprite = null;
-    (baleia as unknown as { netOverlaySprite?: NetOverlaySpriteNode | null }).netOverlaySprite =
-      null;
+    rearNetOverlaySprite = null;
+    const whaleObj = baleia as unknown as {
+      netOverlaySprite?: NetOverlaySpriteNode | null;
+      rearNetOverlaySprite?: NetOverlaySpriteNode | null;
+    };
+    whaleObj.netOverlaySprite = null;
+    whaleObj.rearNetOverlaySprite = null;
   }
 
   return {
     get netOverlaySprite() {
       return netOverlaySprite;
+    },
+    get rearNetOverlaySprite() {
+      return rearNetOverlaySprite;
     },
     update,
     destroy,

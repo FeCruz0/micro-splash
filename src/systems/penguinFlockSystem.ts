@@ -8,6 +8,7 @@ import { getSpatialCullingManager, type CullableTargetObject } from "./spatialCu
 import { getEntityFamilyTicker } from "./entityFamilyTicker";
 import {
   resolveInitializedRenderEngine,
+  type IGraphicsNode,
   type IRenderEngine,
 } from "../engine/contracts/INTERFACE_CONTRACTS";
 import { resolveWorldRenderContainer } from "../engine/adapters/RenderEngineAdapter";
@@ -16,6 +17,7 @@ import {
   createNativeContainerNode,
   createNativePolygonNode,
   createNativeRectNode,
+  NativeVisualObjectAdapter,
   registerNativeSceneUpdate,
 } from "../engine/adapters/NativeRenderNodeFactory";
 
@@ -70,6 +72,98 @@ export interface PenguinEngineContext<
  *
  * @param k - Instância do contexto agnóstico do motor.
  */
+const penguinTextureCache = new WeakMap<IRenderEngine, unknown>();
+
+/**
+ * Desenha o Pinguim-de-Magalhães 16-bits facetado em coordenadas positivas [0..24, 0..16]:
+ * - Corpo fusiforme, cabeça e bico âmbar, faixa facial branca, dorso escuro com realce,
+ *   ventre branco contrastante, nadadeira lateral e cauda/patas traseiras.
+ */
+export function drawPenguin16BitMesh(gfx: IGraphicsNode): void {
+  // Corpo fusiforme escuro (dorso + cabeça)
+  gfx.drawPolygon(
+    [
+      { x: 3, y: 8 },
+      { x: 6, y: 4 },
+      { x: 15, y: 3 },
+      { x: 20, y: 5 },
+      { x: 21, y: 9 },
+      { x: 15, y: 12 },
+      { x: 6, y: 11 },
+    ],
+    { fill: { color: 0x0c0e12, alpha: 1 } }
+  );
+  // Realce dorsal sutil
+  gfx.drawRect(7, 4, 10, 2, { fill: { color: 0x262c38, alpha: 0.9 } });
+
+  // Ventre branco brilhante e faixa facial de Magalhães
+  gfx.drawPolygon(
+    [
+      { x: 6, y: 9 },
+      { x: 16, y: 8 },
+      { x: 19, y: 10 },
+      { x: 14, y: 12 },
+      { x: 7, y: 11 },
+    ],
+    { fill: { color: 0xffffff, alpha: 1 } }
+  );
+  gfx.drawRect(15, 5, 4, 2, { fill: { color: 0xf5faff, alpha: 1 } });
+  gfx.drawRect(14, 7, 2, 3, { fill: { color: 0xf5faff, alpha: 1 } });
+
+  // Bico âmbar afilado
+  gfx.drawPolygon(
+    [
+      { x: 20, y: 6 },
+      { x: 24, y: 7 },
+      { x: 20, y: 9 },
+    ],
+    { fill: { color: 0xe6a528, alpha: 1 } }
+  );
+
+  // Nadadeira lateral hidrodinâmica
+  gfx.drawPolygon(
+    [
+      { x: 10, y: 7 },
+      { x: 15, y: 8 },
+      { x: 11, y: 13 },
+      { x: 8, y: 10 },
+    ],
+    { fill: { color: 0x1a202c, alpha: 1 } }
+  );
+
+  // Patas/cauda traseira
+  gfx.drawRect(1, 8, 3, 2, { fill: { color: 0xd7782d, alpha: 1 } });
+}
+
+function getOrBakePenguinTexture(engine: IRenderEngine): unknown | null {
+  const eng = engine as unknown as {
+    createGraphics?: (id?: string) => IGraphicsNode;
+    generateTexture?: (
+      target: unknown,
+      options?: { resolution?: number; scaleMode?: "nearest" | "linear" }
+    ) => unknown;
+  };
+  if (typeof eng.createGraphics !== "function" || typeof eng.generateTexture !== "function") {
+    return null;
+  }
+  const existing = penguinTextureCache.get(engine) as { destroyed?: boolean } | undefined;
+  if (existing && !existing.destroyed) return existing;
+
+  try {
+    const tempGfx = eng.createGraphics("penguin_16bit_bake");
+    drawPenguin16BitMesh(tempGfx);
+    const tex = eng.generateTexture(tempGfx, { resolution: 0.5, scaleMode: "nearest" });
+    if (typeof tempGfx.destroy === "function") tempGfx.destroy();
+    if (tex) {
+      penguinTextureCache.set(engine, tex);
+      return tex;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function setupPenguinFlockSystem<
   TDestroyable = unknown,
   TColor = unknown,
@@ -150,6 +244,11 @@ export function setupPenguinFlockSystem<
     },
   ];
 
+  const bakedPenguinTexture =
+    resolvedNativeRenderEngine && nativeWorldContainer
+      ? getOrBakePenguinTexture(resolvedNativeRenderEngine)
+      : null;
+
   COLONIES.forEach((colony) => {
     const penguins: Array<{
       obj: PenguinGameObject;
@@ -170,84 +269,113 @@ export function setupPenguinFlockSystem<
       let wing: PenguinGameObject;
 
       if (resolvedNativeRenderEngine && nativeWorldContainer) {
-        const penguinContainer = createNativeContainerNode(
-          k,
-          resolvedNativeRenderEngine,
-          nativeWorldContainer,
-          {
-            identifier: "penguin_body_container",
-            positionX: colony.initialX + pOffsetX,
-            positionY: GAME_CONFIG.SEA_LEVEL + colony.depth + pOffsetY,
-            scaleX: colony.initialDir,
-            scaleY: 1,
-            zIndex: 13,
-            tags: ["penguin"],
-          }
-        );
+        if (bakedPenguinTexture) {
+          const spriteNode = resolvedNativeRenderEngine.createSprite(
+            bakedPenguinTexture,
+            "penguin_16bit_sprite"
+          );
+          spriteNode.setAnchor(0.5, 0.5);
+          const penguinAdapter = new NativeVisualObjectAdapter({
+            renderNode: spriteNode,
+            resolvedNativeRenderEngine,
+            options: {
+              identifier: "penguin_16bit_sprite",
+              positionX: colony.initialX + pOffsetX,
+              positionY: GAME_CONFIG.SEA_LEVEL + colony.depth + pOffsetY,
+              scaleX: colony.initialDir,
+              scaleY: 1,
+              zIndex: 13,
+              tags: ["penguin"],
+            },
+            width: 24,
+            height: 16,
+            isSpriteNode: true,
+            updateRegistrar: (callback) =>
+              registerNativeSceneUpdate(k, resolvedNativeRenderEngine, callback),
+          });
+          nativeWorldContainer.addChild(spriteNode);
+          pBody = penguinAdapter as unknown as PenguinGameObject;
+          wing = { angle: 0 } as unknown as PenguinGameObject;
+        } else {
+          const penguinContainer = createNativeContainerNode(
+            k,
+            resolvedNativeRenderEngine,
+            nativeWorldContainer,
+            {
+              identifier: "penguin_body_container",
+              positionX: colony.initialX + pOffsetX,
+              positionY: GAME_CONFIG.SEA_LEVEL + colony.depth + pOffsetY,
+              scaleX: colony.initialDir,
+              scaleY: 1,
+              zIndex: 13,
+              tags: ["penguin"],
+            }
+          );
 
-        createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
-          identifier: "penguin_torso",
-          width: 14,
-          height: 5,
-          cornerRadius: 2,
-          fillColor: [12, 14, 18],
-          anchor: "center",
-        });
-        createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
-          identifier: "penguin_belly",
-          width: 10,
-          height: 2.5,
-          cornerRadius: 1,
-          positionX: -0.5,
-          positionY: 1,
-          fillColor: [255, 255, 255],
-          anchor: "center",
-        });
-        createNativeCircleNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
-          identifier: "penguin_face_stripe",
-          radius: 1.2,
-          positionX: 3.5,
-          positionY: -1.2,
-          fillColor: [245, 250, 255],
-        });
-        createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
-          identifier: "penguin_beak",
-          width: 3,
-          height: 1.5,
-          cornerRadius: 0.8,
-          positionX: 7.5,
-          positionY: 0,
-          fillColor: [230, 165, 40],
-          anchor: "center",
-        });
-        const wingNode = createNativePolygonNode(
-          k,
-          resolvedNativeRenderEngine,
-          penguinContainer.renderNode,
-          {
-            identifier: "penguin_wing",
-            points: [
-              { x: 0, y: 0 },
-              { x: -2.5, y: 4 },
-              { x: -5, y: 0.8 },
-            ],
-            positionX: 0.5,
-            positionY: 0.5,
-            fillColor: [10, 12, 16],
-          }
-        );
-        createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
-          identifier: "penguin_feet",
-          width: 2.5,
-          height: 1.5,
-          positionX: -7,
-          positionY: 1.2,
-          fillColor: [215, 120, 45],
-          anchor: "center",
-        });
+          createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
+            identifier: "penguin_torso",
+            width: 14,
+            height: 5,
+            cornerRadius: 2,
+            fillColor: [12, 14, 18],
+            anchor: "center",
+          });
+          createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
+            identifier: "penguin_belly",
+            width: 10,
+            height: 2.5,
+            cornerRadius: 1,
+            positionX: -0.5,
+            positionY: 1,
+            fillColor: [255, 255, 255],
+            anchor: "center",
+          });
+          createNativeCircleNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
+            identifier: "penguin_face_stripe",
+            radius: 1.2,
+            positionX: 3.5,
+            positionY: -1.2,
+            fillColor: [245, 250, 255],
+          });
+          createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
+            identifier: "penguin_beak",
+            width: 3,
+            height: 1.5,
+            cornerRadius: 0.8,
+            positionX: 7.5,
+            positionY: 0,
+            fillColor: [230, 165, 40],
+            anchor: "center",
+          });
+          const wingNode = createNativePolygonNode(
+            k,
+            resolvedNativeRenderEngine,
+            penguinContainer.renderNode,
+            {
+              identifier: "penguin_wing",
+              points: [
+                { x: 0, y: 0 },
+                { x: -2.5, y: 4 },
+                { x: -5, y: 0.8 },
+              ],
+              positionX: 0.5,
+              positionY: 0.5,
+              fillColor: [10, 12, 16],
+            }
+          );
+          createNativeRectNode(k, resolvedNativeRenderEngine, penguinContainer.renderNode, {
+            identifier: "penguin_feet",
+            width: 2.5,
+            height: 1.5,
+            positionX: -7,
+            positionY: 1.2,
+            fillColor: [215, 120, 45],
+            anchor: "center",
+          });
 
-        pBody = penguinContainer as unknown as PenguinGameObject;
-        wing = wingNode as unknown as PenguinGameObject;
+          pBody = penguinContainer as unknown as PenguinGameObject;
+          wing = wingNode as unknown as PenguinGameObject;
+        }
       } else {
         // Corpo em torpedo do pinguim (proporção biológica 14x5px para escala com a jubarte de 108px)
         pBody = legacyContext.add([

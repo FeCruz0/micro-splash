@@ -34,6 +34,8 @@ export interface BirdData {
   speedX: number;
   flightType: BirdSpecies;
   animOffset: number;
+  minX?: number;
+  maxX?: number;
 }
 
 export interface StarData {

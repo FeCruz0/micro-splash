@@ -2,14 +2,19 @@
  * Criador e gerenciador de fauna aerea (albatrozes, fragatas e garcas).
  */
 
-import type { IRenderEngine } from "../../engine/contracts/INTERFACE_CONTRACTS";
+import {
+  resolveInitializedRenderEngine,
+  type IRenderEngine,
+} from "../../engine/contracts/INTERFACE_CONTRACTS";
 import type { BirdData, SkyRenderObject } from "./skyTypes";
 import { createSkyObject } from "./skyObjectRenderer";
+import { accessibilitySystem } from "../accessibilitySystem";
 
 export function createSkyBirds(
   engineOrContext: IRenderEngine | unknown,
   textureCache: Map<string, unknown>
 ): BirdData[] {
+  const isNativeEngine = resolveInitializedRenderEngine(engineOrContext) !== null;
   const birds: BirdData[] = [];
   const birdSpawnPoints = [
     { x: 900, y: 35, type: "albatross" as const, speed: 72 },
@@ -28,19 +33,45 @@ export function createSkyBirds(
     let bodyColor: [number, number, number];
     let wingColor: [number, number, number];
     let wingLength: number;
-    let bodyWidth: number;
-    let extraObj: SkyRenderObject | undefined = undefined;
+    let bodyPoints: Array<{ x: number; y: number }>;
+    let extraObj: SkyRenderObject | undefined;
 
     if (b.type === "albatross") {
-      bodyColor = [240, 245, 255];
-      wingColor = [55, 65, 75];
-      wingLength = 22;
-      bodyWidth = 13;
+      bodyColor = [242, 247, 255];
+      wingColor = [50, 62, 76];
+      wingLength = isNativeEngine ? 24 : 22;
+      bodyPoints = [
+        { x: -7, y: 0 },
+        { x: -2, y: -2 },
+        { x: 6, y: -1.5 },
+        { x: 10, y: 0.5 },
+        { x: 5, y: 2 },
+        { x: -3, y: 1.8 },
+      ];
+      extraObj = createSkyObject(engineOrContext, {
+        tag: "sky_bird_beak",
+        type: "rect",
+        x: b.x + 9,
+        y: b.y,
+        width: 4,
+        height: 1.5,
+        color: [235, 175, 55],
+        opacity: 1,
+        zIndex: -7,
+        textureCache,
+      });
     } else if (b.type === "frigatebird") {
-      bodyColor = [25, 25, 30];
-      wingColor = [35, 35, 42];
-      wingLength = 16;
-      bodyWidth = 11;
+      bodyColor = [24, 24, 30];
+      wingColor = [36, 38, 46];
+      wingLength = 18;
+      bodyPoints = [
+        { x: -5, y: 0 },
+        { x: 0, y: -2 },
+        { x: 6, y: -1.2 },
+        { x: 9, y: 0.4 },
+        { x: 4, y: 2 },
+        { x: -2, y: 1.5 },
+      ];
 
       extraObj = createSkyObject(engineOrContext, {
         tag: "sky_bird_tail",
@@ -49,29 +80,36 @@ export function createSkyBirds(
         y: b.y,
         points: [
           { x: 0, y: 0 },
-          { x: -7, y: -3.5 },
+          { x: -8, y: -4 },
           { x: -3, y: 0 },
-          { x: -7, y: 3.5 },
+          { x: -8, y: 4 },
         ],
-        color: [25, 25, 30],
+        color: [24, 24, 30],
         opacity: 1,
         zIndex: -7,
         textureCache,
       });
     } else {
-      bodyColor = [255, 255, 255];
-      wingColor = [235, 240, 245];
-      wingLength = 13;
-      bodyWidth = 9;
+      bodyColor = [252, 253, 255];
+      wingColor = [232, 238, 246];
+      wingLength = 14;
+      bodyPoints = [
+        { x: -5, y: 0 },
+        { x: 0, y: -2 },
+        { x: 5, y: -2.5 },
+        { x: 8, y: -1 },
+        { x: 4, y: 1.8 },
+        { x: -3, y: 1.5 },
+      ];
 
       extraObj = createSkyObject(engineOrContext, {
         tag: "sky_bird_legs",
         type: "rect",
         x: b.x - 6,
         y: b.y + 2,
-        width: 6,
-        height: 1.2,
-        color: [30, 30, 35],
+        width: 7,
+        height: 1.3,
+        color: [35, 38, 45],
         opacity: 1,
         zIndex: -7,
         textureCache,
@@ -80,11 +118,10 @@ export function createSkyBirds(
 
     const body = createSkyObject(engineOrContext, {
       tag: "sky_bird",
-      type: "rect",
+      type: "polygon",
       x: b.x,
       y: b.y,
-      width: bodyWidth,
-      height: 3,
+      points: bodyPoints,
       color: bodyColor,
       opacity: 1,
       zIndex: -7,
@@ -93,11 +130,19 @@ export function createSkyBirds(
 
     const wingLeft = createSkyObject(engineOrContext, {
       tag: "sky_bird_wing_left",
-      type: "rect",
+      type: isNativeEngine ? "polygon" : "rect",
       x: b.x - 2,
       y: b.y,
-      width: wingLength,
-      height: 2.2,
+      ...(isNativeEngine
+        ? {
+            points: [
+              { x: 0, y: -1 },
+              { x: -wingLength * 0.55, y: -2.5 },
+              { x: -wingLength, y: 0 },
+              { x: -wingLength * 0.45, y: 1.2 },
+            ],
+          }
+        : { width: wingLength, height: 2.2 }),
       color: wingColor,
       opacity: 1,
       zIndex: -7,
@@ -106,11 +151,19 @@ export function createSkyBirds(
 
     const wingRight = createSkyObject(engineOrContext, {
       tag: "sky_bird_wing_right",
-      type: "rect",
+      type: isNativeEngine ? "polygon" : "rect",
       x: b.x + 2,
       y: b.y,
-      width: wingLength,
-      height: 2.2,
+      ...(isNativeEngine
+        ? {
+            points: [
+              { x: 0, y: -1 },
+              { x: wingLength * 0.55, y: -2.5 },
+              { x: wingLength, y: 0 },
+              { x: wingLength * 0.45, y: 1.2 },
+            ],
+          }
+        : { width: wingLength, height: 2.2 }),
       color: wingColor,
       opacity: 1,
       zIndex: -7,
@@ -127,6 +180,8 @@ export function createSkyBirds(
       speedX: b.speed,
       flightType: b.type,
       animOffset: idx * 1.3,
+      minX: Math.max(0, b.x - 1100),
+      maxX: b.x + 1400,
     });
   });
 
@@ -134,27 +189,33 @@ export function createSkyBirds(
 }
 
 export function updateSkyBirds(birds: readonly BirdData[], deltaTime: number, time: number): void {
+  const isReducedMotion = accessibilitySystem.isReducedMotion();
   const birdCount = birds.length;
   for (let i = 0; i < birdCount; i++) {
     const b = birds[i];
     b.worldX += b.speedX * deltaTime;
+    if (typeof b.maxX === "number" && typeof b.minX === "number" && b.worldX > b.maxX) {
+      b.worldX = b.minX;
+    }
 
     let flapSpeed: number;
     let flapAmplitude: number;
 
     if (b.flightType === "albatross") {
-      flapSpeed = 3.4;
-      flapAmplitude = 18;
+      flapSpeed = 3.0;
+      flapAmplitude = 16;
     } else if (b.flightType === "frigatebird") {
-      flapSpeed = 6.2;
-      flapAmplitude = 26;
+      flapSpeed = 5.8;
+      flapAmplitude = 24;
     } else {
-      flapSpeed = 7.2;
+      flapSpeed = 7.0;
       flapAmplitude = 22;
     }
 
-    const wingAngle = Math.sin(time * flapSpeed + b.animOffset) * flapAmplitude;
-    const altSway = Math.cos(time * 2.0 + b.animOffset) * 4;
+    const wingAngle = isReducedMotion
+      ? 0
+      : Math.sin(time * flapSpeed + b.animOffset) * flapAmplitude;
+    const altSway = isReducedMotion ? 0 : Math.cos(time * 2.0 + b.animOffset) * 4;
     const currentY = b.worldY + altSway;
 
     b.body.pos.x = b.worldX;
@@ -169,7 +230,7 @@ export function updateSkyBirds(birds: readonly BirdData[], deltaTime: number, ti
     b.wingRight.angle = wingAngle;
 
     if (b.extra && typeof b.extra.exists === "function" && b.extra.exists()) {
-      b.extra.pos.x = b.worldX - 5;
+      b.extra.pos.x = b.flightType === "albatross" ? b.worldX + 9 : b.worldX - 5;
       b.extra.pos.y = currentY + (b.flightType === "egret" ? 2 : 0);
     }
   }

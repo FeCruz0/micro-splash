@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   drawRetro16BitNetMesh,
+  drawRear16BitNetMesh,
   create16BitNetTexture,
+  create16BitRearNetTexture,
   setupWhaleNetOverlay,
   getWhaleBodyBounds,
   NET_16BIT_PALETTE,
@@ -406,6 +408,231 @@ describe("Fase 68: Overlay 16-Bits de Rede de Pesca (Ghost Net de Alto Contraste
       const updateFn = (registeredUpdate ?? player.update) as (() => void) | undefined;
       updateFn?.();
       expect(player.gameObj.angle).toBeCloseTo(1.5, 1);
+    });
+  });
+
+  describe("68.5: Refinamento Visual TASK-VISUAL-2 — Camadas Duplas, Transformações e Ciclo de Vida", () => {
+    function createWorldContainerMockEngine() {
+      const worldChildren: any[] = [];
+      const createdSprites: Record<string, any> = {};
+
+      const makeSprite = (id: string) => {
+        const s: any = {
+          id,
+          visible: false,
+          alpha: 0,
+          opacity: 0,
+          zIndex: 0,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          scale: { x: 1, y: 1 },
+          setVisible: vi.fn((v: boolean) => {
+            s.visible = v;
+          }),
+          setAnchor: vi.fn(),
+          setZIndex: vi.fn((z: number) => {
+            s.zIndex = z;
+          }),
+          setOpacity: vi.fn((a: number) => {
+            s.alpha = a;
+            s.opacity = a;
+          }),
+          setPosition: vi.fn((x: number, y: number) => {
+            s.x = x;
+            s.y = y;
+          }),
+          setRotation: vi.fn((r: number) => {
+            s.rotation = r;
+          }),
+          setScale: vi.fn((sx: number, sy: number) => {
+            s.scale.x = sx;
+            s.scale.y = sy;
+          }),
+          destroy: vi.fn(),
+          getNativeNode: () => s,
+        };
+        createdSprites[id] = s;
+        return s;
+      };
+
+      const engine = {
+        createGraphics: (id?: string) => new PixiGraphicsNode(undefined, id ?? "gfx"),
+        generateTexture: vi.fn((_target: unknown, opts?: any) => ({ id: "baked", opts })),
+        createSprite: vi.fn((_tex: unknown, id?: string) => makeSprite(id ?? "sprite")),
+        getWorldContainer: () => ({
+          addChild: vi.fn((child: unknown) => {
+            worldChildren.push(child);
+          }),
+        }),
+      };
+
+      return { engine, worldChildren, createdSprites };
+    }
+
+    it("gera textura traseira com scaleMode nearest e desenha segmentos atrás da cauda dentro dos limites [0..136, 0..54]", () => {
+      const drawnPolygons: Array<{ points: any[]; style: any }> = [];
+      const mockGfx = {
+        drawPolygon: (points: any[], style: any) => drawnPolygons.push({ points, style }),
+        drawRect: () => {},
+      };
+      drawRear16BitNetMesh(mockGfx);
+      expect(drawnPolygons.length).toBeGreaterThanOrEqual(20);
+      for (const poly of drawnPolygons) {
+        for (const pt of poly.points) {
+          expect(pt.x).toBeGreaterThanOrEqual(0);
+          expect(pt.x).toBeLessThanOrEqual(136);
+          expect(pt.y).toBeGreaterThanOrEqual(0);
+          expect(pt.y).toBeLessThanOrEqual(54);
+        }
+      }
+
+      const { engine } = createWorldContainerMockEngine();
+      const rearTex = create16BitRearNetTexture(engine);
+      expect(rearTex).not.toBeNull();
+      expect(engine.generateTexture).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ resolution: 0.5, scaleMode: "nearest" })
+      );
+    });
+
+    it("posiciona camada traseira (zIndex < baleia) e camada frontal (zIndex > baleia) no worldContainer", () => {
+      const { engine, worldChildren, createdSprites } = createWorldContainerMockEngine();
+      const baleia: any = {
+        pos: { x: 200, y: 300 },
+        angle: 0,
+        scale: { x: 1, y: 1 },
+        z: 20,
+        spriteNode: { getZIndex: () => 20, getRotation: () => 0 },
+      };
+
+      const ctrl = setupWhaleNetOverlay(engine, baleia);
+      expect(worldChildren).toHaveLength(2);
+      expect(ctrl.rearNetOverlaySprite).toBe(createdSprites["whale_net_overlay_rear"]);
+      expect(ctrl.netOverlaySprite).toBe(createdSprites["whale_net_overlay"]);
+      expect(createdSprites["whale_net_overlay_rear"].zIndex).toBeLessThan(20);
+      expect(createdSprites["whale_net_overlay"].zIndex).toBeGreaterThan(20);
+    });
+
+    it("alinha captura voltada para direita, esquerda, rotação positiva e rotação negativa sem dupla escala", () => {
+      const { engine, createdSprites } = createWorldContainerMockEngine();
+      let currentRot = 0;
+      const baleia: any = {
+        pos: { x: 400, y: 250 },
+        angle: 0,
+        scale: { x: 1.07, y: 0.95 },
+        spriteNode: { getZIndex: () => 20, getRotation: () => currentRot },
+      };
+
+      const ctrl = setupWhaleNetOverlay(engine, baleia);
+      const front = createdSprites["whale_net_overlay"];
+      const rear = createdSprites["whale_net_overlay_rear"];
+
+      // 1. Direita, rotação positiva (+30 deg)
+      currentRot = Math.PI / 6;
+      baleia.angle = 30;
+      ctrl.update(true, baleia, true, 0);
+      const expectedRightOffsetX = -20 * 1.07 * Math.cos(Math.PI / 6);
+      const expectedRightOffsetY = -20 * 1.07 * Math.sin(Math.PI / 6);
+      expect(front.x).toBeCloseTo(400 + expectedRightOffsetX, 2);
+      expect(front.y).toBeCloseTo(250 + expectedRightOffsetY, 2);
+      expect(front.rotation).toBeCloseTo(Math.PI / 6, 4);
+      expect(front.scale.x).toBeCloseTo(1.07, 3);
+      expect(front.scale.y).toBeCloseTo(0.95, 3);
+
+      // 2. Esquerda, rotação negativa (-30 deg)
+      currentRot = -Math.PI / 6;
+      baleia.angle = -30;
+      ctrl.update(true, baleia, false, 0);
+      const expectedLeftOffsetX = 20 * 1.07 * Math.cos(-Math.PI / 6);
+      const expectedLeftOffsetY = 20 * 1.07 * Math.sin(-Math.PI / 6);
+      expect(front.x).toBeCloseTo(400 + expectedLeftOffsetX, 2);
+      expect(front.y).toBeCloseTo(250 + expectedLeftOffsetY, 2);
+      expect(front.rotation).toBeCloseTo(-Math.PI / 6, 4);
+      expect(front.scale.x).toBeCloseTo(-1.07, 3);
+      expect(front.scale.y).toBeCloseTo(0.95, 3);
+      expect(rear.scale.x).toBeCloseTo(-1.07, 3);
+    });
+
+    it("herda transformações do nó pai sem duplicar baleia.scale nem facingMultiplier quando filho de container", () => {
+      const setPosition = vi.fn();
+      const setRotation = vi.fn();
+      const setScale = vi.fn();
+      const makeChildSprite = () => ({
+        visible: false,
+        setVisible: vi.fn(),
+        setAnchor: vi.fn(),
+        setZIndex: vi.fn(),
+        setOpacity: vi.fn(),
+        setPosition,
+        setRotation,
+        setScale,
+        destroy: vi.fn(),
+      });
+
+      const mockEngine: NetOverlayEngineContext = {
+        createGraphics: () => new PixiGraphicsNode(undefined, "test_gfx"),
+        generateTexture: () => ({ id: "tex" }),
+        createSprite: () => makeChildSprite(),
+      };
+
+      const parentContainer = { sortableChildren: false, addChild: vi.fn() };
+      const baleia: any = {
+        pos: { x: 100, y: 200 },
+        angle: 25,
+        scale: { x: 1.15, y: 0.9 },
+        node: parentContainer,
+      };
+
+      const ctrl = setupWhaleNetOverlay(mockEngine, baleia);
+      // Mesmo com isFacingRight = false e scale = (1.15, 0.9), o filho não reaplica scale nem flip
+      ctrl.update(true, baleia, false, 0);
+
+      expect(setPosition).toHaveBeenCalledWith(-20, 0);
+      expect(setRotation).toHaveBeenCalledWith(0);
+      expect(setScale).toHaveBeenCalledWith(1, 1);
+    });
+
+    it("aplica pulsação de tensão na resistência, desaparece na libertação e suporta destruição idempotente e reinício", () => {
+      const { engine, createdSprites } = createWorldContainerMockEngine();
+      const baleia: any = {
+        pos: { x: 150, y: 200 },
+        angle: 0,
+        scale: { x: 1, y: 1 },
+        spriteNode: { getZIndex: () => 20, getRotation: () => 0 },
+      };
+
+      const ctrl = setupWhaleNetOverlay(engine, baleia);
+      const front = createdSprites["whale_net_overlay"];
+      const rear = createdSprites["whale_net_overlay_rear"];
+
+      // Resistência com pulsação no pico (sin(PI/2) = 1 -> 1.05)
+      const peakTime = Math.PI / 32;
+      ctrl.update(true, baleia, true, peakTime);
+      expect(front.visible).toBe(true);
+      expect(rear.visible).toBe(true);
+      expect(front.scale.x).toBeCloseTo(1.05, 3);
+      expect(rear.rotation).not.toBe(0);
+
+      // Libertação: ambas as camadas desaparecem
+      ctrl.update(false, baleia, true, peakTime + 0.1);
+      expect(front.visible).toBe(false);
+      expect(rear.visible).toBe(false);
+
+      // Destruição idempotente
+      expect(() => {
+        ctrl.destroy();
+        ctrl.destroy();
+      }).not.toThrow();
+      expect(front.destroy).toHaveBeenCalledTimes(1);
+      expect(rear.destroy).toHaveBeenCalledTimes(1);
+      expect(baleia.netOverlaySprite).toBeNull();
+      expect(baleia.rearNetOverlaySprite).toBeNull();
+
+      // Reinício / nova cena: recriação limpa sem referências antigas
+      const ctrl2 = setupWhaleNetOverlay(engine, baleia);
+      expect(ctrl2.netOverlaySprite).not.toBeNull();
+      expect(ctrl2.rearNetOverlaySprite).not.toBeNull();
     });
   });
 });

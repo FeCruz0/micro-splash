@@ -975,6 +975,12 @@ export function createPlayer(
     trapInNet: (count: number) => {
       feedTimer = 0;
       trapMgr.trapInNet(count);
+      netOverlaySystem.update(
+        true,
+        baleia,
+        controlsMgr.isFacingRight(),
+        typeof k.time === "function" ? k.time() : 0
+      );
       const overlay = baleia.netOverlaySprite;
       if (overlay) {
         overlay.visible = true;
@@ -988,6 +994,12 @@ export function createPlayer(
 
     addTrapCount: (count: number) => {
       trapMgr.addTrapCount(count);
+      netOverlaySystem.update(
+        true,
+        baleia,
+        controlsMgr.isFacingRight(),
+        typeof k.time === "function" ? k.time() : 0
+      );
       const overlay = baleia.netOverlaySprite;
       if (overlay) {
         overlay.visible = true;

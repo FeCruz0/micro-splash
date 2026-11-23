@@ -1,4 +1,5 @@
 import { audioSystem } from "./audioSystem";
+import { accessibilitySystem } from "./accessibilitySystem";
 import { getActivePlayerObject } from "../entities/player";
 import { getParticlePool } from "./particlePool";
 import { getSpatialCullingManager } from "./spatialCullingSystem";
@@ -275,8 +276,8 @@ export function setupBackgroundFaunaSystem<
   const cullingManager = getSpatialCullingManager();
   const orcaObjects: BackgroundFaunaGameObject[] = [];
 
-  orcaPods.forEach((pod) => {
-    pod.members.forEach((m) => {
+  orcaPods.forEach((pod, podIndex) => {
+    pod.members.forEach((m, memberIndex) => {
       const orca = spawnSpriteEntity({
         assetAlias: "orca_bg",
         animationName: "swim",
@@ -287,28 +288,51 @@ export function setupBackgroundFaunaSystem<
         zIndex: -5,
       });
       orcaObjects.push(orca);
-      cullingManager?.registerEntity(orca, () => pod.basePos.x + m.offsetX, 120);
+      cullingManager?.registerEntity(orca, () => orca.pos.x, 140);
 
-      let timer = getRandomFloat(0, 10);
-      let bubbleTimer = getRandomFloat(0, 3);
+      let timer = podIndex * 2.1 + memberIndex * 0.65;
+      let bubbleTimer = (podIndex + memberIndex) * 0.9;
+      let currentFacingSign = 1;
 
       orca.onUpdate(() => {
         if (orca.hidden) return;
         const dt = getDeltaTime();
-        timer += dt;
+        const isReducedMotion = accessibilitySystem.isReducedMotion();
+        timer += isReducedMotion ? dt * 0.25 : dt;
         bubbleTimer += dt;
 
-        // Nado ondulatório ágil com arfagem (pitch) hidrodinâmica
-        const wave = Math.sin(timer * 0.85);
-        orca.pos.x = pod.basePos.x + m.offsetX + wave * 14;
-        orca.pos.y = pod.basePos.y + m.offsetY + Math.cos(timer * 0.55) * 9;
-        orca.angle = Math.cos(timer * 0.85) * 3.5;
+        // Patrulha suave e determinística com inversão de orientação coerente ao deslocamento
+        const patrolPhase = timer * 0.45;
+        const patrolOffsetX = Math.sin(patrolPhase) * 110;
+        const horizontalVelocity = Math.cos(patrolPhase);
+        if (Math.abs(horizontalVelocity) > 0.08) {
+          currentFacingSign = horizontalVelocity >= 0 ? 1 : -1;
+        }
+
+        orca.pos.x = pod.basePos.x + m.offsetX * currentFacingSign + patrolOffsetX;
+        orca.pos.y = pod.basePos.y + m.offsetY + (isReducedMotion ? 0 : Math.cos(timer * 0.65) * 9);
+        orca.angle = isReducedMotion ? 0 : currentFacingSign * Math.cos(patrolPhase) * 3.2;
+
+        const orcaWithScale = orca as unknown as {
+          scale?: { x: number; y: number };
+          setScale?: (sx: number, sy: number) => void;
+        };
+        const targetScaleX = currentFacingSign * m.scale;
+        if (typeof orcaWithScale.setScale === "function") {
+          orcaWithScale.setScale(targetScaleX, m.scale);
+        } else if (orcaWithScale.scale && typeof orcaWithScale.scale === "object") {
+          orcaWithScale.scale.x = targetScaleX;
+          orcaWithScale.scale.y = m.scale;
+        }
 
         // Bolhas de mergulho / respiração polar subaquática via pool de partículas
         if (bubbleTimer >= 3.8) {
           bubbleTimer = 0;
           const pool = getParticlePool();
-          const bubblePos = createVector(orca.pos.x + 22 * m.scale, orca.pos.y - 8 * m.scale);
+          const bubblePos = createVector(
+            orca.pos.x + 22 * m.scale * currentFacingSign,
+            orca.pos.y - 8 * m.scale
+          );
           if (pool) {
             pool.spawnCircle({
               pos: bubblePos,
@@ -433,14 +457,14 @@ export function setupBackgroundFaunaSystem<
   });
 
   // ===========================================================================
-  // 3. BERÇÁRIO DE MÃE E FILHOTE NO SANTUÁRIO (25.000m - 27.000m)
+  // 3. BERÇÁRIO DE MÃE E FILHOTE NO SANTUÁRIO (27.000m - 29.000m, após o Boqueirão)
   // Nado em escalão hidrodinâmico (Echelon swimming) e acolhimento afetuoso
   // ===========================================================================
   const motherWhale = spawnSpriteEntity({
     assetAlias: "jubarte_bg",
     animationName: "swim",
-    positionX: 25800,
-    positionY: 260,
+    positionX: 27450,
+    positionY: 250,
     scaleFactor: 0.66, // Escala biológica de fundo: ~95×32px (~13m, harmonizado com plano distante)
     opacity: 0.85,
     zIndex: -4,
@@ -449,15 +473,15 @@ export function setupBackgroundFaunaSystem<
   const calfWhale = spawnSpriteEntity({
     assetAlias: "jubarte_bg",
     animationName: "swim",
-    positionX: 25848,
-    positionY: 245,
+    positionX: 27498,
+    positionY: 235,
     scaleFactor: 0.26, // Escala filhote: ~38×13px (~40% da mãe, filhote do ano autêntico)
     opacity: 0.85,
     zIndex: -4,
   });
 
-  cullingManager?.registerEntity(motherWhale, () => 25800, 160);
-  cullingManager?.registerEntity(calfWhale, () => 25848, 80);
+  cullingManager?.registerEntity(motherWhale, () => motherWhale.pos.x, 160);
+  cullingManager?.registerEntity(calfWhale, () => calfWhale.pos.x, 80);
 
   let sanctuaryTimer = 0;
   let motherPulseTimer = 0;
@@ -465,16 +489,19 @@ export function setupBackgroundFaunaSystem<
   motherWhale.onUpdate(() => {
     if (motherWhale.hidden) return;
     const dt = getDeltaTime();
-    sanctuaryTimer += dt;
+    const isReducedMotion = accessibilitySystem.isReducedMotion();
+    sanctuaryTimer += isReducedMotion ? dt * 0.25 : dt;
     motherPulseTimer += dt;
 
     // Nado em escalão: a mãe gera uma esteira suave e o filhote a acompanha
-    motherWhale.pos.y = 260 + Math.sin(sanctuaryTimer * 0.75) * 8;
-    motherWhale.angle = Math.cos(sanctuaryTimer * 0.75) * 2.2;
+    motherWhale.pos.y = 250 + (isReducedMotion ? 0 : Math.sin(sanctuaryTimer * 0.75) * 8);
+    motherWhale.angle = isReducedMotion ? 0 : Math.cos(sanctuaryTimer * 0.75) * 2.2;
 
-    calfWhale.pos.y = motherWhale.pos.y - 15 + Math.sin(sanctuaryTimer * 1.1) * 4;
-    calfWhale.pos.x = motherWhale.pos.x + 48 + Math.cos(sanctuaryTimer * 0.8) * 5;
-    calfWhale.angle = Math.cos(sanctuaryTimer * 1.1) * 3.5;
+    calfWhale.pos.y =
+      motherWhale.pos.y - 15 + (isReducedMotion ? 0 : Math.sin(sanctuaryTimer * 1.1) * 4);
+    calfWhale.pos.x =
+      motherWhale.pos.x + 48 + (isReducedMotion ? 0 : Math.cos(sanctuaryTimer * 0.8) * 5);
+    calfWhale.angle = isReducedMotion ? 0 : Math.cos(sanctuaryTimer * 1.1) * 3.5;
 
     // Emissão de sonar acolhedor e canto do berçário se o jogador estiver próximo
     if (motherPulseTimer >= 8.5) {
@@ -690,7 +717,7 @@ export function setupBackgroundFaunaSystem<
       id: "fauna_sanctuary",
       name: "Berçário de Baleias (Santuário)",
       minX: 24500,
-      maxX: 27500,
+      maxX: 29500,
       activate: () => {
         sanctuaryActive = true;
       },
