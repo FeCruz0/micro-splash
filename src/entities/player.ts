@@ -180,6 +180,7 @@ export interface PlayerCreationParameters {
   readonly isSereneModeActive?: boolean;
   readonly touchControlsState?: TouchControlsState;
   readonly inputStateManager?: InputStateManager | null;
+  readonly disableImplicitOnUpdate?: boolean;
 }
 
 export function validatePlayerInitializationSignature(
@@ -226,6 +227,7 @@ export function createPlayer(
   const isSereneMode = playerCreationParameters.isSereneModeActive ?? false;
   const touchState = playerCreationParameters.touchControlsState;
   const activeInputStateManager = playerCreationParameters.inputStateManager;
+  const disableImplicitOnUpdate = playerCreationParameters.disableImplicitOnUpdate ?? false;
   const updateCallbacks: Array<() => void> = [];
   const destroyCallbacks: Array<() => void> = [];
 
@@ -394,27 +396,14 @@ export function createPlayer(
   let speedBoostTimer = 0;
   let speedBoostMultiplier = 1.0;
   let strokeRippleTriggered = false;
+  let visualDriftOffsetX = 0;
+  let visualDriftOffsetY = 0;
 
-  baleia.onUpdate(() => {
-    const rawDeltaTime = typeof k.dt === "function" ? k.dt() : 0.0166;
-    const dt = centralizedDeltaTimeClamp(rawDeltaTime);
-
+  const runPhysicsStep = (dt: number): void => {
     // Se o jogador estiver congelado (fim de jogo, modal ou vitória), bloqueia movimentos e controles
     if (trapMgr.isFrozen()) {
       physicsMgr.setSpeed(k.vec2(0, 0));
       isStrokeInMotion = false;
-      if (causticsSystem.whaleCaustics) causticsSystem.whaleCaustics.opacity = 0;
-      if (causticsSystem.whaleVentralFlash) causticsSystem.whaleVentralFlash.opacity = 0;
-      netOverlaySystem.update(
-        false,
-        baleia,
-        controlsMgr.isFacingRight(),
-        typeof k.time === "function" ? k.time() : 0
-      );
-      if (animState !== "glide") {
-        animState = "glide";
-        baleia.play?.("glide");
-      }
       return;
     }
 
@@ -452,11 +441,6 @@ export function createPlayer(
     // 1. Se estiver desmaiada (blackout)
     if (oxygenMgr.isFaintingState()) {
       feedTimer = 0;
-      if (animState !== "glide") {
-        animState = "glide";
-        baleia.play?.("glide");
-      }
-      baleia.color = k.rgb(60, 60, 80);
       baleia.move(0, GAME_CONFIG.SINK_RATE * 2);
       return;
     }
@@ -555,6 +539,57 @@ export function createPlayer(
       if (inputs.isSonarTriggered && sonarMgr.canTrigger()) {
         sonarMgr.triggerSonar(baleia.pos, controlsMgr.isFacingRight());
       }
+    }
+
+    // 7. Física e movimento
+    const movementResult = physicsMgr.updateMovement(
+      dt,
+      baleia,
+      controlsMgr.isFacingRight(),
+      controlsMgr.getAngle(),
+      trapMgr.isBreaching()
+    );
+    if (movementResult.inAir) {
+      controlsMgr.setAngle(movementResult.newAngle);
+    }
+
+    const currentSpeed = physicsMgr.getSpeed();
+
+    // 8. Respiração e dreno de oxigênio
+    oxygenMgr.update(
+      dt,
+      baleia.pos,
+      currentSpeed,
+      controlsMgr.isFacingRight(),
+      trapMgr.isDrafting(),
+      isSereneMode
+    );
+  };
+
+  const runVisualSyncStep = (dt: number): void => {
+    if (trapMgr.isFrozen()) {
+      if (causticsSystem.whaleCaustics) causticsSystem.whaleCaustics.opacity = 0;
+      if (causticsSystem.whaleVentralFlash) causticsSystem.whaleVentralFlash.opacity = 0;
+      netOverlaySystem.update(
+        false,
+        baleia,
+        controlsMgr.isFacingRight(),
+        typeof k.time === "function" ? k.time() : 0
+      );
+      if (animState !== "glide") {
+        animState = "glide";
+        baleia.play?.("glide");
+      }
+      return;
+    }
+
+    if (oxygenMgr.isFaintingState()) {
+      if (animState !== "glide") {
+        animState = "glide";
+        baleia.play?.("glide");
+      }
+      baleia.color = k.rgb(60, 60, 80);
+      return;
     }
 
     // 5. Atualização de animações orgânicas
@@ -782,62 +817,46 @@ export function createPlayer(
       pectoralVortexTimer = Math.max(0, pectoralVortexTimer - dt);
     }
 
-    // 7. Física e movimento
-    const movementResult = physicsMgr.updateMovement(
-      dt,
-      baleia,
-      controlsMgr.isFacingRight(),
-      controlsMgr.getAngle(),
-      trapMgr.isBreaching()
-    );
-    if (movementResult.inAir) {
-      controlsMgr.setAngle(movementResult.newAngle);
-    }
-
-    // 8. Respiração e dreno de oxigênio
-    oxygenMgr.update(
-      dt,
-      baleia.pos,
-      currentSpeed,
-      controlsMgr.isFacingRight(),
-      trapMgr.isDrafting(),
-      isSereneMode
-    );
-
     // 9. Esteira de drafting com golfinhos
     if (trapMgr.isDrafting() && getRandomFloat(0, 1) < 0.35) {
       spawnDraftingTrail(k, baleia.pos, controlsMgr.isFacingRight());
     }
 
-    // 10. Deslocamento sutil dorsoventral (onda vertical de propulsão ou balanço do mar em repouso)
-    if (isMuscularStroke && !movementResult.inAir && !trapMgr.isTrapped()) {
+    // Deslocamento sutil dorsoventral e balanço oceânico cosmético após resolução física/câmera
+    // Aplicado exclusivamente como offset visual em playerSpriteNode para preservar baleia.pos lógico intacto
+    const isInAir = baleia.pos.y < GAME_CONFIG.SEA_LEVEL + 6;
+    let visualHeaveOffsetY = 0;
+    if (isMuscularStroke && !isInAir && !trapMgr.isTrapped()) {
       const strokeProgress = physicsMgr.getStrokeTimer() / GAME_CONFIG.MAX_STROKE_TIME;
-      const dorsoventralHeave = Math.sin(strokeProgress * Math.PI * 2) * 0.7;
-      baleia.pos.y += dorsoventralHeave;
-    } else if (
-      !movementResult.inAir &&
-      !trapMgr.isTrapped() &&
-      !trapMgr.isFrozen() &&
-      idleBlend > 0.001
-    ) {
-      // Balanço oceânico em repouso (surge horizontal e heave vertical) sincronizado com a correnteza marinha
+      visualHeaveOffsetY = Math.sin(strokeProgress * Math.PI * 2) * 0.7;
+      const decay = Math.pow(0.05, dt);
+      visualDriftOffsetX *= decay;
+      visualDriftOffsetY *= decay;
+    } else if (!isInAir && !trapMgr.isTrapped() && !trapMgr.isFrozen() && idleBlend > 0.001) {
       const { surgeVelocityX, heaveVelocityY } = calculateOceanIdleDrift(k.time(), idleBlend);
 
-      baleia.pos.x += surgeVelocityX * dt;
-      baleia.pos.x = Math.max(20, baleia.pos.x);
-
-      // Salvaguarda para não empurrar a jubarte acima da linha d'água durante o balanço em repouso
-      const surfaceElevationLimit = GAME_CONFIG.SEA_LEVEL + 4;
-      if (baleia.pos.y + heaveVelocityY * dt < surfaceElevationLimit) {
-        baleia.pos.y = Math.max(baleia.pos.y, surfaceElevationLimit);
-      } else {
-        baleia.pos.y += heaveVelocityY * dt;
+      visualDriftOffsetX = k.clamp(visualDriftOffsetX + surgeVelocityX * dt, -24, 24);
+      if (baleia.pos.x + visualDriftOffsetX < 20) {
+        visualDriftOffsetX = Math.max(0, 20 - baleia.pos.x);
       }
+
+      visualDriftOffsetY = k.clamp(visualDriftOffsetY + heaveVelocityY * dt, -14, 14);
+      const surfaceElevationLimit = GAME_CONFIG.SEA_LEVEL + 4;
+      if (baleia.pos.y + visualDriftOffsetY < surfaceElevationLimit) {
+        visualDriftOffsetY = Math.max(visualDriftOffsetY, surfaceElevationLimit - baleia.pos.y);
+      }
+    } else {
+      const decay = Math.pow(0.05, dt);
+      visualDriftOffsetX *= decay;
+      visualDriftOffsetY *= decay;
     }
 
     // 10. Cor consolidada e aplicação direta do snapshot no PixiSpriteNode (Etapa 2.1)
     if (currentRenderPipelineSnapshot !== null) {
-      playerSpriteNode.setPosition(baleia.pos.x, baleia.pos.y);
+      playerSpriteNode.setPosition(
+        baleia.pos.x + visualDriftOffsetX,
+        baleia.pos.y + visualDriftOffsetY + visualHeaveOffsetY
+      );
 
       const rigAngleInDegrees =
         currentRenderPipelineSnapshot.puppetRig.cranialThorax.bodyAngleInDegrees;
@@ -891,6 +910,13 @@ export function createPlayer(
       isFrozen: trapMgr.isFrozen(),
       slices: currentSliceTransforms,
     });
+  };
+
+  baleia.onUpdate(() => {
+    const rawDeltaTime = typeof k.dt === "function" ? k.dt() : 0.0166;
+    const dt = centralizedDeltaTimeClamp(rawDeltaTime);
+    runPhysicsStep(dt);
+    runVisualSyncStep(dt);
   });
 
   // Resolução inicial determinística da pipeline de renderização
@@ -933,7 +959,7 @@ export function createPlayer(
     currentRenderPipelineSnapshot.palette.bodyColor;
   playerSpriteNode.setTint([initialBodyRed, initialBodyGreen, initialBodyBlue]);
 
-  if (typeof k.onUpdate === "function") {
+  if (!disableImplicitOnUpdate && typeof k.onUpdate === "function") {
     k.onUpdate(() => {
       baleia._triggerUpdate?.();
     });
@@ -942,8 +968,20 @@ export function createPlayer(
   const controller: PlayerController = {
     gameObj: baleia,
     getSpriteNode: () => playerSpriteNode,
-    update: () => {
+    update: (deltaTimeInSeconds?: number) => {
+      if (typeof deltaTimeInSeconds === "number") {
+        const dt = centralizedDeltaTimeClamp(deltaTimeInSeconds);
+        runPhysicsStep(dt);
+        runVisualSyncStep(dt);
+        return;
+      }
       baleia._triggerUpdate?.();
+    },
+    updatePhysics: (deltaTimeInSeconds: number) => {
+      runPhysicsStep(centralizedDeltaTimeClamp(deltaTimeInSeconds));
+    },
+    syncVisuals: (deltaTimeInSeconds: number) => {
+      runVisualSyncStep(centralizedDeltaTimeClamp(deltaTimeInSeconds));
     },
     getSpeed: () => physicsMgr.getSpeed(),
     setSpeed: (newSpeed: StrictPlayerVector2D | PlayerVector2D) => {

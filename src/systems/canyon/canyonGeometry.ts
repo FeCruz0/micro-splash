@@ -22,6 +22,17 @@ import type {
 } from "./canyonTypes";
 import { getSpatialCullingManager, type CullableTargetObject } from "../spatialCullingSystem";
 import { getSpatialGrid } from "../spatialHashGrid";
+import type { SolidPolygonGeometry } from "../solidPolygonGeometry";
+import {
+  BOQUEIRAO_COLLIDER_IDS,
+  BOQUEIRAO_ISLAND_BASELINE_OFFSET_Y,
+  BOQUEIRAO_ISLAND_END_X,
+  BOQUEIRAO_ISLAND_START_X,
+  buildBoqueiraoIslandCliffCollisionGeometry,
+  buildBoqueiraoIslandCliffTopProfile,
+  buildBoqueiraoSubmarineCollisionGeometry,
+  buildBoqueiraoSubmarineTopProfile,
+} from "./canyonCollision";
 
 export function setupCanyonGeometry<
   TColor = unknown,
@@ -40,15 +51,7 @@ export function setupCanyonGeometry<
   };
   const createdNativeNodes: Array<{ destroy(): void }> = [];
 
-  const {
-    surfaceY,
-    deepFloorY,
-    boqueiraoStartX,
-    rampUpEndX,
-    plateauEndX,
-    boqueiraoEndX,
-    lighthouseX,
-  } = config;
+  const { surfaceY, boqueiraoStartX, rampUpEndX, plateauEndX, boqueiraoEndX, lighthouseX } = config;
 
   let revealTimer = 0;
   const setRevealTimer = (duration: number) => {
@@ -58,6 +61,68 @@ export function setupCanyonGeometry<
 
   const cullingManager = getSpatialCullingManager();
   const spatialGrid = getSpatialGrid();
+  const registeredColliderIds: string[] = [];
+  let isDestroyed = false;
+
+  const registerStaticPolygonCollider = (
+    colliderId: string,
+    collisionGeometry: SolidPolygonGeometry,
+    tags: readonly string[],
+    zIndex: number,
+    onReveal?: () => void
+  ): void => {
+    const bounds = collisionGeometry.bounds;
+    const width = Math.max(1, bounds.maxX - bounds.minX);
+    const height = Math.max(1, bounds.maxY - bounds.minY);
+    const tagList = Array.from(new Set(tags));
+
+    if (spatialGrid) {
+      const entity = {
+        id: colliderId,
+        pos: { x: bounds.minX, y: bounds.minY },
+        width,
+        height,
+        isStatic: true,
+        tags: tagList,
+        tag: tagList[0],
+        is: (tagName: string) => tagList.includes(tagName),
+        collisionGeometry,
+        ...(onReveal ? { reveal: onReveal } : {}),
+      };
+      spatialGrid.insert(colliderId, entity, bounds, true);
+      registeredColliderIds.push(colliderId);
+    }
+
+    if (!resolvedNativeRenderEngine && typeof legacyContext.add === "function") {
+      const components: unknown[] = [
+        legacyContext.rect(width, height),
+        legacyContext.pos(bounds.minX, bounds.minY),
+        legacyContext.opacity(0),
+        legacyContext.z(zIndex),
+        ...tagList,
+        { id: colliderId, collisionGeometry },
+      ];
+      if (onReveal) {
+        components.push({ reveal: onReveal });
+      }
+      legacyContext.add(components);
+    }
+  };
+
+  const destroyCanyonGeometry = (): void => {
+    if (isDestroyed) return;
+    isDestroyed = true;
+
+    for (let index = 0; index < registeredColliderIds.length; index++) {
+      spatialGrid?.remove(registeredColliderIds[index]);
+    }
+    registeredColliderIds.length = 0;
+
+    for (let index = 0; index < createdNativeNodes.length; index++) {
+      createdNativeNodes[index].destroy();
+    }
+    createdNativeNodes.length = 0;
+  };
 
   const createPolygonEntity = <TReturn = unknown>(params: {
     identifier: string;
@@ -272,31 +337,31 @@ export function setupCanyonGeometry<
     return legacyContext.add(components) as TReturn;
   };
 
-  if (resolvedNativeRenderEngine && typeof legacyContext.onSceneLeave === "function") {
-    legacyContext.onSceneLeave(() => {
-      for (let index = 0; index < createdNativeNodes.length; index++) {
-        createdNativeNodes[index].destroy();
-      }
-      createdNativeNodes.length = 0;
-    });
+  if (typeof legacyContext.onSceneLeave === "function") {
+    legacyContext.onSceneLeave(destroyCanyonGeometry);
   }
 
   // =========================================================================
   // 1. FUNDO ROCHOSO DO BOQUEIRÃO (SUBMERSO - FORMAÇÃO ORGÂNICA CONTÍNUA)
   // =========================================================================
 
-  // A. Rampa de Subida Orgânica (25.400m a 25.800m)
+  const submarineTopProfile = buildBoqueiraoSubmarineTopProfile(config);
+  const submarineGeometry = buildBoqueiraoSubmarineCollisionGeometry(config);
+  registerStaticPolygonCollider(
+    BOQUEIRAO_COLLIDER_IDS.SUBMARINE_TERRAIN,
+    submarineGeometry,
+    [TAGS.OBSTACLE, "boqueirao_rock_collider"],
+    3
+  );
+
+  // A. Rampa de Subida Orgânica (25.400m a 25.800m) derivada do contorno único
   const rampUpWidth = rampUpEndX - boqueiraoStartX;
-  const crestY = 190;
+  const rampUpProfile = submarineTopProfile.slice(0, 5);
   const rampUpShape = createPolygonEntity<CanyonOutlinedGameObject<TColor>>({
     identifier: "canyon_ramp_up",
     points: [
       { x: 0, y: 1200 },
-      { x: 0, y: deepFloorY },
-      { x: rampUpWidth * 0.25, y: deepFloorY - (deepFloorY - crestY) * 0.2 },
-      { x: rampUpWidth * 0.55, y: deepFloorY - (deepFloorY - crestY) * 0.5 },
-      { x: rampUpWidth * 0.8, y: deepFloorY - (deepFloorY - crestY) * 0.8 },
-      { x: rampUpWidth, y: crestY },
+      ...rampUpProfile.map((p) => ({ x: p.offsetX - boqueiraoStartX, y: p.offsetY })),
       { x: rampUpWidth, y: 1200 },
     ],
     positionX: boqueiraoStartX,
@@ -315,40 +380,15 @@ export function setupCanyonGeometry<
     () => boqueiraoStartX + rampUpWidth / 2
   );
 
-  // Colisores Físicos Sólidos da Rampa de Subida (estendidos até o limite abissal)
-  const upSegments = 4;
-  const upSegW = rampUpWidth / upSegments;
-  for (let i = 0; i < upSegments; i++) {
-    const segX = boqueiraoStartX + i * upSegW;
-    const t = (i + 0.5) / upSegments;
-    const segTopY = deepFloorY - t * (deepFloorY - crestY);
-    createRectEntity({
-      identifier: `canyon_ramp_up_collider_${i}`,
-      colliderKey: `boqueirao_ramp_up_collider_${i}`,
-      width: upSegW + 4,
-      height: deepFloorY + 140 - segTopY + 800,
-      positionX: segX,
-      positionY: segTopY,
-      opacity: 0,
-      zIndex: 3,
-      tags: [TAGS.OBSTACLE, "boqueirao_rock_collider"],
-    });
-  }
-
   // Cobertura vegetal de musgo e algas calcárias na rampa de subida
   createPolygonEntity({
     identifier: "canyon_ramp_up_moss",
     points: [
-      { x: 0, y: deepFloorY },
-      { x: rampUpWidth * 0.25, y: deepFloorY - (deepFloorY - crestY) * 0.2 },
-      { x: rampUpWidth * 0.55, y: deepFloorY - (deepFloorY - crestY) * 0.5 },
-      { x: rampUpWidth * 0.8, y: deepFloorY - (deepFloorY - crestY) * 0.8 },
-      { x: rampUpWidth, y: crestY },
-      { x: rampUpWidth, y: crestY + 8 },
-      { x: rampUpWidth * 0.8, y: deepFloorY - (deepFloorY - crestY) * 0.8 + 8 },
-      { x: rampUpWidth * 0.55, y: deepFloorY - (deepFloorY - crestY) * 0.5 + 8 },
-      { x: rampUpWidth * 0.25, y: deepFloorY - (deepFloorY - crestY) * 0.2 + 8 },
-      { x: 0, y: deepFloorY + 8 },
+      ...rampUpProfile.map((p) => ({ x: p.offsetX - boqueiraoStartX, y: p.offsetY })),
+      ...rampUpProfile
+        .slice()
+        .reverse()
+        .map((p) => ({ x: p.offsetX - boqueiraoStartX, y: p.offsetY + 8 })),
     ],
     positionX: boqueiraoStartX,
     positionY: 0,
@@ -389,12 +429,6 @@ export function setupCanyonGeometry<
     leftWallShape as unknown as CullableTargetObject,
     () => rampUpEndX + 100
   );
-  spatialGrid?.insert(
-    "boqueirao_canyon_left_wall",
-    leftWallShape,
-    { minX: rampUpEndX, minY: 190, maxX: rampUpEndX + 200, maxY: 1200 },
-    true
-  );
 
   // Parede Direita
   const rightWallShape = createPolygonEntity<CanyonOutlinedGameObject<TColor>>({
@@ -420,17 +454,6 @@ export function setupCanyonGeometry<
     rightWallShape as unknown as CullableTargetObject,
     () => rampUpEndX + rightWallOffsetX + 540
   );
-  spatialGrid?.insert(
-    "boqueirao_canyon_right_wall",
-    rightWallShape,
-    {
-      minX: rampUpEndX + rightWallOffsetX + 440,
-      minY: 190,
-      maxX: rampUpEndX + rightWallOffsetX + 640,
-      maxY: 1200,
-    },
-    true
-  );
 
   // Fundo do Vale
   const plateauObj = createPolygonEntity<CanyonOutlinedGameObject<TColor>>({
@@ -453,12 +476,6 @@ export function setupCanyonGeometry<
     },
   });
   cullingManager?.registerEntity(plateauObj as unknown as CullableTargetObject, () => canyonMidX);
-  spatialGrid?.insert(
-    "boqueirao_canyon_valley_floor",
-    plateauObj,
-    { minX: valleyStartX - 50, minY: 340, maxX: valleyStartX + valleyWidth + 50, maxY: 1200 },
-    true
-  );
 
   // 4. Diques de Diabásio Vulcânico (0x2C3E50 e 0x1A252F) cortando o gnaisse dentro das novas paredes
   createPolygonEntity({
@@ -603,67 +620,13 @@ export function setupCanyonGeometry<
     });
   }
 
-  // 6. Colisores Físicos Sólidos nas Paredes e Vale do Estreito (estendidos até o limite abissal)
-  const leftSegments = 5;
-  for (let i = 0; i < leftSegments; i++) {
-    const t = i / leftSegments;
-    const sx = rampUpEndX + t * 150;
-    const sy = 190 + t * 150; // de 190 até 340
-    const segH = 360 - sy + 800;
-    createRectEntity({
-      identifier: `canyon_left_wall_collider_${i}`,
-      colliderKey: `boqueirao_left_wall_collider_${i}`,
-      width: 35,
-      height: segH,
-      positionX: sx,
-      positionY: sy,
-      opacity: 0,
-      zIndex: 3,
-      tags: [TAGS.OBSTACLE, "boqueirao_wall_collider"],
-    });
-  }
-
-  const rightSegments = 5;
-  for (let i = 0; i < rightSegments; i++) {
-    const t = i / rightSegments;
-    const sx = rampUpEndX + rightWallOffsetX + 640 - (1 - t) * 150;
-    const sy = 340 - t * 150; // de 340 até 190
-    const segH = 360 - sy + 800;
-    createRectEntity({
-      identifier: `canyon_right_wall_collider_${i}`,
-      colliderKey: `boqueirao_right_wall_collider_${i}`,
-      width: 35,
-      height: segH,
-      positionX: sx - 35,
-      positionY: sy,
-      opacity: 0,
-      zIndex: 3,
-      tags: [TAGS.OBSTACLE, "boqueirao_wall_collider"],
-    });
-  }
-
-  createRectEntity({
-    identifier: "canyon_valley_collider",
-    colliderKey: "boqueirao_valley_collider",
-    width: valleyWidth + 100,
-    height: 800,
-    positionX: valleyStartX - 50,
-    positionY: 340,
-    opacity: 0,
-    zIndex: 3,
-    tags: [TAGS.OBSTACLE, "boqueirao_valley_collider"],
-  });
-
-  // C. Rampa de Descida Orgânica (26.900m a 27.300m)
+  // C. Rampa de Descida Orgânica (26.900m a 27.300m) derivada do contorno único
   const rampDownWidth = boqueiraoEndX - plateauEndX;
+  const rampDownProfile = submarineTopProfile.slice(7, 12);
   const rampDownShape = createPolygonEntity<CanyonOutlinedGameObject<TColor>>({
     identifier: "canyon_ramp_down",
     points: [
-      { x: 0, y: crestY },
-      { x: rampDownWidth * 0.2, y: deepFloorY - (deepFloorY - crestY) * 0.8 },
-      { x: rampDownWidth * 0.45, y: deepFloorY - (deepFloorY - crestY) * 0.5 },
-      { x: rampDownWidth * 0.75, y: deepFloorY - (deepFloorY - crestY) * 0.2 },
-      { x: rampDownWidth, y: deepFloorY },
+      ...rampDownProfile.map((p) => ({ x: p.offsetX - plateauEndX, y: p.offsetY })),
       { x: rampDownWidth, y: 1200 },
       { x: 0, y: 1200 },
     ],
@@ -683,40 +646,15 @@ export function setupCanyonGeometry<
     () => plateauEndX + rampDownWidth / 2
   );
 
-  // Colisores Físicos Sólidos da Rampa de Descida (estendidos até o limite abissal)
-  const downSegments = 4;
-  const downSegW = rampDownWidth / downSegments;
-  for (let i = 0; i < downSegments; i++) {
-    const segX = plateauEndX + i * downSegW;
-    const t = (i + 0.5) / downSegments;
-    const segTopY = crestY + t * (deepFloorY - crestY);
-    createRectEntity({
-      identifier: `canyon_ramp_down_collider_${i}`,
-      colliderKey: `boqueirao_ramp_down_collider_${i}`,
-      width: downSegW + 4,
-      height: deepFloorY + 140 - segTopY + 800,
-      positionX: segX,
-      positionY: segTopY,
-      opacity: 0,
-      zIndex: 3,
-      tags: [TAGS.OBSTACLE, "boqueirao_rock_collider"],
-    });
-  }
-
   // Cobertura de musgo na rampa de descida
   createPolygonEntity({
     identifier: "canyon_ramp_down_moss",
     points: [
-      { x: 0, y: crestY },
-      { x: rampDownWidth * 0.2, y: deepFloorY - (deepFloorY - crestY) * 0.8 },
-      { x: rampDownWidth * 0.45, y: deepFloorY - (deepFloorY - crestY) * 0.5 },
-      { x: rampDownWidth * 0.75, y: deepFloorY - (deepFloorY - crestY) * 0.2 },
-      { x: rampDownWidth, y: deepFloorY },
-      { x: rampDownWidth, y: deepFloorY + 8 },
-      { x: rampDownWidth * 0.75, y: deepFloorY - (deepFloorY - crestY) * 0.2 + 8 },
-      { x: rampDownWidth * 0.45, y: deepFloorY - (deepFloorY - crestY) * 0.5 + 8 },
-      { x: rampDownWidth * 0.2, y: deepFloorY - (deepFloorY - crestY) * 0.8 + 8 },
-      { x: 0, y: crestY + 8 },
+      ...rampDownProfile.map((p) => ({ x: p.offsetX - plateauEndX, y: p.offsetY })),
+      ...rampDownProfile
+        .slice()
+        .reverse()
+        .map((p) => ({ x: p.offsetX - plateauEndX, y: p.offsetY + 8 })),
     ],
     positionX: plateauEndX,
     positionY: 0,
@@ -728,10 +666,12 @@ export function setupCanyonGeometry<
   // 2. A ILHA DO FAROL (SUPERFÍCIE E CÉU COM CAMADAS DE PROFUNDIDADE)
   // =========================================================================
 
-  const islandStartX = 25750;
-  const islandEndX = 26950;
+  const islandStartX = BOQUEIRAO_ISLAND_START_X;
+  const islandEndX = BOQUEIRAO_ISLAND_END_X;
   const islandWidth = islandEndX - islandStartX;
   const islandPeakY = surfaceY - 82;
+  const islandTopProfile = buildBoqueiraoIslandCliffTopProfile(config);
+  const islandCliffGeometry = buildBoqueiraoIslandCliffCollisionGeometry(config);
 
   // A. Silhueta de Fundo da Cordilheira da Ilha
   createPolygonEntity({
@@ -757,15 +697,9 @@ export function setupCanyonGeometry<
   const cliffObj = createPolygonEntity<CanyonOutlinedGameObject<TColor>>({
     identifier: "island_cliff_visual",
     points: [
-      { x: 0, y: surfaceY },
-      { x: 220, y: surfaceY - 38 },
-      { x: lighthouseX - islandStartX - 90, y: islandPeakY + 16 },
-      { x: lighthouseX - islandStartX, y: islandPeakY },
-      { x: lighthouseX - islandStartX + 85, y: islandPeakY + 18 },
-      { x: islandWidth - 190, y: surfaceY - 32 },
-      { x: islandWidth, y: surfaceY },
-      { x: islandWidth, y: surfaceY + 12 },
-      { x: 0, y: surfaceY + 12 },
+      ...islandTopProfile.map((p) => ({ x: p.offsetX - islandStartX, y: p.offsetY })),
+      { x: islandWidth, y: surfaceY + BOQUEIRAO_ISLAND_BASELINE_OFFSET_Y },
+      { x: 0, y: surfaceY + BOQUEIRAO_ISLAND_BASELINE_OFFSET_Y },
     ],
     positionX: islandStartX,
     positionY: 0,
@@ -857,21 +791,16 @@ export function setupCanyonGeometry<
     });
   }
 
-  // C. Colisor Físico Sólido da Ilha
-  createRectEntity({
-    identifier: "island_cliff_collider",
-    colliderKey: "boqueirao_island_cliff_collider",
-    width: islandWidth - 90,
-    height: surfaceY - islandPeakY + 15,
-    positionX: islandStartX + 45,
-    positionY: islandPeakY,
-    opacity: 0,
-    zIndex: 10,
-    tags: [TAGS.OBSTACLE, "island_cliff"],
-    onReveal: () => {
+  // C. Colisor Físico Sólido Contínuo da Ilha do Farol
+  registerStaticPolygonCollider(
+    BOQUEIRAO_COLLIDER_IDS.ISLAND_CLIFF,
+    islandCliffGeometry,
+    [TAGS.OBSTACLE, "island_cliff"],
+    10,
+    () => {
       revealTimer = GAME_CONFIG.SONAR_REVEAL_DURATION;
-    },
-  });
+    }
+  );
 
   // D. Farol Histórico de Arraial
   const lighthouseBaseY = islandPeakY;
@@ -1054,5 +983,6 @@ export function setupCanyonGeometry<
     foamParticles,
     setRevealTimer,
     getRevealTimer,
+    destroy: destroyCanyonGeometry,
   };
 }

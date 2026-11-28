@@ -62,6 +62,7 @@ export interface CanyonGeometryResult<TColor = unknown> {
   foamParticles: CanyonFoamParticle<TColor>[];
   setRevealTimer: (duration: number) => void;
   getRevealTimer: () => number;
+  destroy?: () => void;
 }
 
 export interface CanyonEngineContext<

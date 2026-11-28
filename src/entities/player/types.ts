@@ -130,6 +130,8 @@ export interface PlayerController<TGameObj = PlayerGameObject, TVector2 = Strict
 
   // Fase PixiJS v8 / Etapa 2.1
   getSpriteNode?: () => unknown;
-  update?: () => void;
+  update?: (deltaTimeInSeconds?: number) => void;
+  updatePhysics?: (deltaTimeInSeconds: number) => void;
+  syncVisuals?: (deltaTimeInSeconds: number) => void;
   getTargetCameraHorizontalOffset?: () => number;
 }

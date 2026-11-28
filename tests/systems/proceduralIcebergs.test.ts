@@ -60,9 +60,17 @@ describe("Geração Procedural e Renderização em 3 Camadas de Icebergs Flutuan
     for (const iceberg of layout.icebergs) {
       expect(iceberg.surfaceContour.length).toBeGreaterThanOrEqual(5);
       expect(iceberg.submergedContour.length).toBeGreaterThanOrEqual(4);
-      // Parte submersa não deve criar colisão profunda indevida
-      expect(iceberg.collisionMaxY).toBeLessThanOrEqual(96);
+      // Parte física completa (picos emersos + quilhas submersas) coerente com o contorno visual e fundo navegável
       expect(iceberg.collisionMinY).toBeLessThan(80);
+      expect(iceberg.collisionMaxY).toBeGreaterThan(80);
+      expect(iceberg.collisionMaxY).toBeLessThanOrEqual(170);
+      expect(iceberg.collisionGeometry.trapezoids.length).toBeGreaterThanOrEqual(4);
+      expect(iceberg.collisionGeometry.bounds).toEqual({
+        minX: iceberg.x,
+        minY: iceberg.collisionMinY,
+        maxX: iceberg.x + iceberg.width,
+        maxY: iceberg.collisionMaxY,
+      });
     }
   });
 

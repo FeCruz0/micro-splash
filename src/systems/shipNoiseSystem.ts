@@ -1,6 +1,6 @@
 import { GAME_CONFIG, TAGS } from "../config";
 import type { PlayerController } from "../entities/player";
-import { createFishingTrawler } from "../entities/boat";
+import { computeFishingTrawlerColliderBounds, createFishingTrawler } from "../entities/boat";
 import { getBiomeLifecycleManager } from "./biomeLifecycleManager";
 import { audioSystem } from "./audioSystem";
 import { safeShake } from "../utils/camera";
@@ -46,7 +46,9 @@ export interface ShipVector2D {
 }
 
 export interface ShipGameObject<TColor = unknown> {
+  id?: string;
   pos: ShipVector2D;
+  velocity?: ShipVector2D;
   hidden?: boolean;
   opacity?: number;
   radius?: number;
@@ -208,7 +210,7 @@ export function setupShipNoiseSystem<
   TVec extends { x: number; y: number } = ShipVector2D,
 >(k: ShipNoiseEngineContext<TDestroyable, TColor, TVec>, playerController: PlayerController) {
   let isSystemActive = true;
-  const allShipBodies: { pos: { x: number; y: number }; hidden?: boolean }[] = [];
+  const allShipBodies: ShipGameObject<TColor>[] = [];
   const nativeShipAdapters: NativeVisualObjectAdapter[] = [];
   const cullingManager = getSpatialCullingManager();
   const spatialGrid = getSpatialGrid();
@@ -276,18 +278,23 @@ export function setupShipNoiseSystem<
   }
 
   // Traineiras de pesca artesanal estacionadas com redes na Costa Urbana (Fase 35.5)
+  const registeredGridColliderIds: string[] = [];
+  const unregisterShipTasks: Array<() => void> = [];
   const fishingTrawlerPositions = [13800, 16200];
   fishingTrawlerPositions.forEach((positionX) => {
-    const trawler = createFishingTrawler(k, positionX);
+    const trawler = createFishingTrawler(k, positionX) as ShipGameObject<TColor>;
+    const trawlerId = `trawler_${positionX}`;
+    trawler.id = trawlerId;
+    trawler.velocity = { x: 0, y: 0 };
     allShipBodies.push(trawler);
     cullingManager?.registerEntity(trawler as unknown as CullableTargetObject, () => positionX);
     if (spatialGrid) {
-      spatialGrid.insert(`trawler_${positionX}`, trawler, {
-        minX: positionX - 30,
-        minY: GAME_CONFIG.SEA_LEVEL,
-        maxX: positionX + 30,
-        maxY: GAME_CONFIG.SEA_LEVEL + 25,
-      });
+      spatialGrid.insert(
+        trawlerId,
+        trawler,
+        computeFishingTrawlerColliderBounds(positionX, trawler.pos.y)
+      );
+      registeredGridColliderIds.push(trawlerId);
     }
   });
 
@@ -374,35 +381,70 @@ export function setupShipNoiseSystem<
       ship.add([k.rect(42, 10), k.pos(65, -67), k.color(40, 40, 44), k.anchor("center"), k.z(-2)]);
     }
 
+    const shipColliderId = `ship_${shipData.initialXPosition}`;
+    const shipVelocity: ShipVector2D = {
+      x: shipData.speed * shipData.movementDirection,
+      y: 0,
+    };
+    ship.id = shipColliderId;
+    ship.velocity = shipVelocity;
+
     allShipBodies.push(ship);
     cullingManager?.registerEntity(ship as unknown as CullableTargetObject, () => ship.pos.x);
     if (spatialGrid) {
-      spatialGrid.insert(`ship_${shipData.initialXPosition}`, ship, {
+      spatialGrid.insert(shipColliderId, ship, {
         minX: shipData.initialXPosition - 140,
         minY: GAME_CONFIG.SEA_LEVEL - 25,
         maxX: shipData.initialXPosition + 140,
         maxY: GAME_CONFIG.SEA_LEVEL + 25,
       });
+      registeredGridColliderIds.push(shipColliderId);
     }
 
     let noiseTimer = 0;
     let trashEjectTimer = getRandomFloat(3.0, 7.0);
+    let lastSyncedGridX = shipData.initialXPosition;
+    let lastSyncedGridY = GAME_CONFIG.SEA_LEVEL;
 
     const familyTicker = getEntityFamilyTicker();
     const updateCargoShip = (deltaTime: number) => {
-      if (!isSystemActive) return;
+      if (!isSystemActive) {
+        shipVelocity.x = 0;
+        return;
+      }
 
-      // Movimento de patrulha (ida e volta pelo setor)
-      ship.pos.x += shipData.speed * shipData.movementDirection * deltaTime;
-      if (ship.pos.x >= shipData.maxX) {
+      // Movimento de patrulha (ida e volta pelo setor com clampeamento estrito nos limites)
+      const previousX = ship.pos.x;
+      let nextX = previousX + shipData.speed * shipData.movementDirection * deltaTime;
+      if (nextX >= shipData.maxX) {
+        nextX = shipData.maxX;
         shipData.movementDirection = -1;
-      } else if (ship.pos.x <= shipData.minX) {
+      } else if (nextX <= shipData.minX) {
+        nextX = shipData.minX;
         shipData.movementDirection = 1;
       }
+      ship.pos.x = nextX;
+      shipVelocity.x =
+        deltaTime > 1e-4
+          ? (nextX - previousX) / deltaTime
+          : shipData.speed * shipData.movementDirection;
 
       // Orienta a proa na direção de patrulha sem alterar rota ou colisões
       if (nativeShipAdapter) {
         nativeShipAdapter.scale.x = shipData.movementDirection;
+      }
+
+      // Sincroniza o colisor no SpatialHashGrid sempre que a posição lógica mudar,
+      // independentemente da visibilidade na câmera (TASK-COLLISION-1)
+      if (spatialGrid && (ship.pos.x !== lastSyncedGridX || ship.pos.y !== lastSyncedGridY)) {
+        spatialGrid.update(shipColliderId, {
+          minX: ship.pos.x - 140,
+          minY: ship.pos.y - 25,
+          maxX: ship.pos.x + 140,
+          maxY: ship.pos.y + 25,
+        });
+        lastSyncedGridX = ship.pos.x;
+        lastSyncedGridY = ship.pos.y;
       }
 
       // Culling Lógico por Distância da Câmera (Active Simulation Window: camX - screenWidth - 600 .. camX + screenWidth + 600)
@@ -420,15 +462,6 @@ export function setupShipNoiseSystem<
         return;
       }
       ship.hidden = false;
-
-      if (spatialGrid) {
-        spatialGrid.update(`ship_${shipData.initialXPosition}`, {
-          minX: ship.pos.x - 140,
-          minY: ship.pos.y - 25,
-          maxX: ship.pos.x + 140,
-          maxY: ship.pos.y + 25,
-        });
-      }
 
       // 1. Emissão periódica de ondas acústicas de ruído (ruído submarino)
       noiseTimer += deltaTime;
@@ -653,7 +686,7 @@ export function setupShipNoiseSystem<
     };
 
     if (familyTicker) {
-      familyTicker.registerEntity({
+      const unregisterShip = familyTicker.registerEntity({
         id: `cargo_ship_${shipData.initialXPosition}`,
         family: "ship",
         getXPosition: () => ship.pos.x,
@@ -661,6 +694,7 @@ export function setupShipNoiseSystem<
         targetObject: ship,
         update: updateCargoShip,
       });
+      unregisterShipTasks.push(unregisterShip);
     } else {
       ship.onUpdate(() => {
         updateCargoShip(k.dt());
@@ -679,6 +713,10 @@ export function setupShipNoiseSystem<
     isSystemActive = false;
     allShipBodies.forEach((shipBody) => {
       shipBody.hidden = true;
+      if (shipBody.velocity) {
+        shipBody.velocity.x = 0;
+        shipBody.velocity.y = 0;
+      }
     });
   };
 
@@ -697,6 +735,16 @@ export function setupShipNoiseSystem<
 
   const destroy = () => {
     deactivate();
+    for (let i = 0; i < unregisterShipTasks.length; i++) {
+      unregisterShipTasks[i]();
+    }
+    unregisterShipTasks.length = 0;
+    if (spatialGrid) {
+      for (let i = 0; i < registeredGridColliderIds.length; i++) {
+        spatialGrid.remove(registeredGridColliderIds[i]);
+      }
+    }
+    registeredGridColliderIds.length = 0;
     for (let i = 0; i < nativeShipAdapters.length; i++) {
       nativeShipAdapters[i].destroy();
     }

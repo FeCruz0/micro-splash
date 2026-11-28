@@ -21,6 +21,7 @@ import {
   isPositionInIceGap,
   getNearestIceGap,
 } from "./ice/iceGaps";
+import type { SystemRunner } from "./systemRunner";
 import { setupPolarIceRendering } from "./ice/iceSurfaceRenderer";
 import { setupLegacyIceSurface, type LegacyIceSurfaceEngineContext } from "./ice/iceSurfaceLegacy";
 import {
@@ -53,7 +54,8 @@ export {
  */
 export function setupIceSurfaceSystem(
   engineOrContext: IRenderEngine | unknown,
-  playerController?: PlayerController
+  playerController?: PlayerController,
+  systemRunner?: SystemRunner
 ) {
   let isSystemActive = true;
   resetActiveIceGaps();
@@ -64,7 +66,9 @@ export function setupIceSurfaceSystem(
     destroyRenderer = setupPolarIceRendering(
       resolvedRenderEngine,
       playerController,
-      () => isSystemActive
+      () => isSystemActive,
+      undefined,
+      systemRunner
     );
   } else if (engineOrContext) {
     setupLegacyIceSurface(engineOrContext as LegacyIceSurfaceEngineContext, playerController);

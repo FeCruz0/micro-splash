@@ -2,6 +2,7 @@ import { GAME_CONFIG, TAGS } from "../config";
 import { getRandomFloat } from "../utils/random";
 import { getParticlePool } from "../systems/particlePool";
 import { getEntityFamilyTicker } from "../systems/entityFamilyTicker";
+import { getSpatialGrid, type SpatialAABB } from "../systems/spatialHashGrid";
 import {
   resolveInitializedRenderEngine,
   type IGraphicsNode,
@@ -22,13 +23,46 @@ export interface BoatVector2D {
 }
 
 export interface BoatGameObject {
+  id?: string;
   pos: BoatVector2D;
+  velocity?: BoatVector2D;
   color?: unknown;
   angle?: number;
   opacity?: number;
   hidden?: boolean;
   add: (components: unknown[]) => BoatGameObject;
   onUpdate: (cb: () => void) => void;
+}
+
+/**
+ * Deslocamentos do colisor físico sólido da traineira em relação à sua posição lógica `(pos.x, pos.y)`.
+ * Casco bakeado (`drawFishingTrawlerMesh` com anchor 0.1, 0.72) cobre x=[posX-7..posX+61], y=[posY-23..posY+1];
+ * fallback vetorial cobre x=[posX-4..posX+60], y=[posY-22..posY].
+ */
+export const FISHING_TRAWLER_COLLIDER_OFFSET = {
+  MIN_X: -6,
+  MAX_X: 60,
+  MIN_Y: -22,
+  MAX_Y: 2,
+} as const;
+
+export function computeFishingTrawlerColliderBounds(
+  positionX: number,
+  positionY: number,
+  out?: SpatialAABB
+): SpatialAABB {
+  const minX = positionX + FISHING_TRAWLER_COLLIDER_OFFSET.MIN_X;
+  const minY = positionY + FISHING_TRAWLER_COLLIDER_OFFSET.MIN_Y;
+  const maxX = positionX + FISHING_TRAWLER_COLLIDER_OFFSET.MAX_X;
+  const maxY = positionY + FISHING_TRAWLER_COLLIDER_OFFSET.MAX_Y;
+  if (out) {
+    out.minX = minX;
+    out.minY = minY;
+    out.maxX = maxX;
+    out.maxY = maxY;
+    return out;
+  }
+  return { minX, minY, maxX, maxY };
 }
 
 export interface BoatEngineContext<TColor = unknown> {
@@ -900,11 +934,35 @@ export function createFishingTrawler<TColor = unknown>(
   }
 
   let oscillationTime = getRandomFloat(0, Math.PI * 2);
+  const reusableTrawlerBounds: SpatialAABB = computeFishingTrawlerColliderBounds(
+    positionX,
+    baseWaterY
+  );
+  if (!trawler.velocity) {
+    trawler.velocity = { x: 0, y: 0 };
+  }
 
   const updateFishingTrawler = (deltaTime: number) => {
+    const previousY = trawler.pos.y;
     oscillationTime += deltaTime * 2.2;
-    // Balanço marítimo suave na superfície
-    trawler.pos.y = baseWaterY + Math.sin(oscillationTime) * 1.8;
+    // Balanço marítimo suave na superfície sincronizado com o colisor e velocidade vertical
+    const nextY = baseWaterY + Math.sin(oscillationTime) * 1.8;
+    trawler.pos.y = nextY;
+
+    if (trawler.velocity) {
+      trawler.velocity.x = 0;
+      trawler.velocity.y =
+        deltaTime > 1e-4 ? (nextY - previousY) / deltaTime : Math.cos(oscillationTime) * 1.8 * 2.2;
+    }
+
+    const trawlerId = trawler.id;
+    if (trawlerId) {
+      const grid = getSpatialGrid();
+      if (grid && grid.has(trawlerId)) {
+        computeFishingTrawlerColliderBounds(trawler.pos.x, nextY, reusableTrawlerBounds);
+        grid.update(trawlerId, reusableTrawlerBounds);
+      }
+    }
   };
 
   const familyTicker = getEntityFamilyTicker();

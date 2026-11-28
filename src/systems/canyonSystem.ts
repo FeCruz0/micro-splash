@@ -21,10 +21,14 @@ import { setupCanyonCurrents } from "./canyon/canyonCurrents";
  *
  * @param k - Instância do contexto agnóstico do motor.
  */
+export interface CanyonSystemHandle {
+  destroy: () => void;
+}
+
 export function setupCanyonSystem<
   TColor = unknown,
   TVec extends { x: number; y: number } = CanyonVector2D,
->(k: IRenderEngine | CanyonEngineContext<TColor, TVec>) {
+>(k: IRenderEngine | CanyonEngineContext<TColor, TVec>): CanyonSystemHandle {
   const resolvedNativeRenderEngine = resolveInitializedRenderEngine(k);
   const legacyContext = k as CanyonEngineContext<TColor, TVec>;
   const surfaceY = GAME_CONFIG.SEA_LEVEL; // 80px (nível do mar)
@@ -61,4 +65,10 @@ export function setupCanyonSystem<
   const geometry = setupCanyonGeometry(k, config);
   const anemones = setupCanyonObstacles(legacyContext, config);
   setupCanyonCurrents(legacyContext, geometry, anemones, config);
+
+  return {
+    destroy: () => {
+      geometry.destroy?.();
+    },
+  };
 }

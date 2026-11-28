@@ -199,13 +199,16 @@ function initializePlayerEntityContext(
   touchControlsState: TouchControlsState,
   inputStateManager: InputStateManager
 ): PlayerController {
-  const gameScenePlayerInstance: PlayerController = createPlayer(
-    renderingContext,
+  const gameScenePlayerInstance: PlayerController = createPlayer({
+    engineContext: renderingContext as unknown as Parameters<typeof createPlayer>[0] extends infer T
+      ? Extract<T, { vec2: unknown }>
+      : never,
     initialPositionCoordinateX,
     isSereneModeActive,
     touchControlsState,
-    inputStateManager
-  );
+    inputStateManager,
+    disableImplicitOnUpdate: true,
+  });
 
   return gameScenePlayerInstance;
 }
@@ -533,8 +536,11 @@ export function createGameScene(
       // 2. Instancia obstáculos, krill, redes e bolsões de ar procedurais (com semente determinística caso informada)
       const obstacleData = loadLevelLayout(k, true, options.seed);
 
+      // Orquestrador Central de Fases & Profiling (Fase 58 & 59)
+      const systemRunner = new SystemRunner();
+
       // 3. Inicializa os Sistemas dos 5 Biomas e Correntezas Oceânicas Procedurais
-      setupIceSurfaceSystem(k, playerController);
+      setupIceSurfaceSystem(k, playerController, systemRunner);
       setupBackgroundFaunaSystem(k);
       const shipNoiseSystem = setupShipNoiseSystem(k, playerController);
       k.onSceneLeave(() => {
@@ -684,8 +690,7 @@ export function createGameScene(
       let cachedEntityCount = 0;
       let entityCountThrottleTimer = 0;
 
-      // 6. Orquestrador Central de Fases & Profiling (Fase 58 & 59)
-      const systemRunner = new SystemRunner();
+      // 6. Profiling e Colisões no Orquestrador Central (Fase 58 & 59)
       const frameBudgetMonitor = new FrameBudgetMonitor();
       const frameRateMonitor = new FrameRateMonitor(30);
       systemRunner.setProfiler((phase, ms) => frameBudgetMonitor.recordPhaseDuration(phase, ms));
@@ -755,6 +760,14 @@ export function createGameScene(
       );
 
       // Fase 2: PHYSICS
+      systemRunner.register(
+        "physics",
+        (dt) => {
+          if (isGameFinished) return;
+          playerController.updatePhysics?.(dt);
+        },
+        { id: "player_physics_simulation", priority: -10 }
+      );
       systemRunner.register(
         "physics",
         (dt) => {
@@ -864,6 +877,16 @@ export function createGameScene(
           spatialCulling.update(currentCameraPosition.x);
         },
         { id: "spatial_and_biome_culling" }
+      );
+
+      // Fase 6: RENDER & UI — 6.0 Sincronização visual da baleia pós-colisão
+      systemRunner.register(
+        "render",
+        (dt) => {
+          if (isGameFinished) return;
+          playerController.syncVisuals?.(dt);
+        },
+        { id: "player_visual_sync", priority: -30 }
       );
 
       // Fase 6: RENDER & UI — 6.1 Atualização única do ciclo solar híbrido após o rastreamento autoritativo da câmera

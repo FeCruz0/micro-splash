@@ -10,6 +10,7 @@ import { safeShake } from "../../utils/camera";
 import { getRandomFloat } from "../../utils/random";
 import type { IRenderEngine, IRenderNode } from "../../engine/contracts/INTERFACE_CONTRACTS";
 import { getSpatialGrid } from "../spatialHashGrid";
+import type { SystemRunner } from "../systemRunner";
 import { resolveWorldRenderContainer } from "../../engine/adapters/RenderEngineAdapter";
 import { activeIceGaps, setActiveIceGaps } from "./iceGaps";
 import {
@@ -18,10 +19,7 @@ import {
   type ProceduralIcebergSpec,
 } from "./proceduralIcebergGenerator";
 import { createProceduralIcebergNode } from "./proceduralIcebergRenderer";
-import {
-  renderBoundedAntarcticGlacier,
-  updateWorldBoundaryConstraint,
-} from "./icebergWallRenderer";
+import { renderBoundedAntarcticGlacier } from "./icebergWallRenderer";
 
 export const ICE_HEIGHT = 40;
 export const ICE_POSITION_Y = GAME_CONFIG.SEA_LEVEL - 20;
@@ -39,7 +37,8 @@ export function setupPolarIceRendering(
   engine: IRenderEngine,
   playerController?: PlayerController,
   isSystemActivePredicate?: () => boolean,
-  generationSeed: number = DEFAULT_ICEBERG_GENERATION_SEED
+  generationSeed: number = DEFAULT_ICEBERG_GENERATION_SEED,
+  systemRunner?: SystemRunner
 ): () => void {
   const worldContainer = resolveWorldRenderContainer(engine);
   const createdRenderNodes: IRenderNode[] = [];
@@ -138,8 +137,8 @@ export function setupPolarIceRendering(
       activeIceGaps.push({ start: spec.x - 5, end: spec.x + spec.width + 5 });
 
       if (player) {
-        if (player.pos.y <= spec.collisionMinY + 18) {
-          player.pos.y = Math.max(player.pos.y, spec.collisionMaxY + 8);
+        if (player.pos.y <= GAME_CONFIG.SEA_LEVEL + 6) {
+          player.pos.y = Math.max(player.pos.y, GAME_CONFIG.SEA_LEVEL + 14);
         }
         if (playerController) {
           const currentSpeed = playerController.getSpeed();
@@ -154,22 +153,26 @@ export function setupPolarIceRendering(
     };
 
     if (spatialHashGrid) {
+      const collisionGeometry = spec.collisionGeometry;
+      const bounds = collisionGeometry.bounds;
       spatialHashGrid.insert(
         spec.id,
         {
           id: spec.id,
           tag: "ice_block",
-          pos: { x: spec.x, y: spec.collisionMinY },
-          width: spec.width,
-          height: spec.collisionMaxY - spec.collisionMinY,
+          pos: { x: bounds.minX, y: bounds.minY },
+          width: bounds.maxX - bounds.minX,
+          height: bounds.maxY - bounds.minY,
           isStatic: true,
+          collisionGeometry,
+          seaLevelY: GAME_CONFIG.SEA_LEVEL,
           breakIce,
         },
         {
-          minX: spec.x,
-          minY: spec.collisionMinY,
-          maxX: spec.x + spec.width,
-          maxY: spec.collisionMaxY,
+          minX: bounds.minX,
+          minY: bounds.minY,
+          maxX: bounds.maxX,
+          maxY: bounds.maxY,
         },
         true
       );
@@ -212,38 +215,6 @@ export function setupPolarIceRendering(
     }
   }
 
-  function checkPlayerIcebergBreach(): void {
-    const player = playerController ? playerController.gameObj : getActivePlayerObject();
-    if (!player || !player.pos) return;
-    const playerVelocity = playerController ? playerController.getSpeed() : { x: 0, y: 0 };
-
-    for (const entry of materializedMap.values()) {
-      if (entry.isBroken || !entry.node.isVisible()) continue;
-      const withinX =
-        player.pos.x >= entry.spec.x - 10 && player.pos.x <= entry.spec.x + entry.spec.width + 10;
-      if (!withinX) continue;
-
-      const isFromAbove =
-        player.pos.y <= entry.spec.collisionMinY + 8 &&
-        (playerVelocity.y >= 0 || player.pos.y < entry.spec.collisionMinY);
-
-      if (isFromAbove) {
-        const spatialHashGrid = getSpatialGrid();
-        const candidates = spatialHashGrid?.queryAABB({
-          minX: entry.spec.x,
-          minY: entry.spec.collisionMinY,
-          maxX: entry.spec.x + entry.spec.width,
-          maxY: entry.spec.collisionMaxY,
-        }) as Array<{ id?: string; breakIce?: () => void }> | undefined;
-        const target = candidates?.find((item) => item.id === entry.spec.id);
-        if (target && typeof target.breakIce === "function") {
-          target.breakIce();
-        }
-        break;
-      }
-    }
-  }
-
   let gapShimmerTimer = 0;
   function updateIceGapBreathingFeedback(deltaTimeInSeconds: number): void {
     const player = playerController ? playerController.gameObj : getActivePlayerObject();
@@ -280,18 +251,45 @@ export function setupPolarIceRendering(
   // Materializa janela inicial imediatamente (garante cenário e SpatialHashGrid prontos no frame 0)
   syncIcebergsAroundCamera();
 
-  const unregisterIceTicker = engine.getTicker().add((deltaTimeInSeconds: number) => {
-    const activeState = isSystemActivePredicate ? isSystemActivePredicate() : true;
-    if (!activeState) return;
-    updateWorldBoundaryConstraint(playerController);
-    syncIcebergsAroundCamera();
-    checkPlayerIcebergBreach();
-    updateIceGapBreathingFeedback(
-      typeof deltaTimeInSeconds === "number" && deltaTimeInSeconds > 0 ? deltaTimeInSeconds : 0.016
+  if (systemRunner) {
+    unregisterTickerCallbacks.push(
+      systemRunner.register(
+        "culling",
+        () => {
+          const activeState = isSystemActivePredicate ? isSystemActivePredicate() : true;
+          if (!activeState) return;
+          syncIcebergsAroundCamera();
+        },
+        { id: "polar_ice_culling_sync", priority: -10 }
+      ),
+      systemRunner.register(
+        "render",
+        (deltaTimeInSeconds: number) => {
+          const activeState = isSystemActivePredicate ? isSystemActivePredicate() : true;
+          if (!activeState) return;
+          updateIceGapBreathingFeedback(
+            typeof deltaTimeInSeconds === "number" && deltaTimeInSeconds > 0
+              ? deltaTimeInSeconds
+              : 0.016
+          );
+        },
+        { id: "polar_ice_gap_shimmer", priority: 10 }
+      )
     );
-  });
-  if (typeof unregisterIceTicker === "function") {
-    unregisterTickerCallbacks.push(unregisterIceTicker);
+  } else {
+    const unregisterIceTicker = engine.getTicker().add((deltaTimeInSeconds: number) => {
+      const activeState = isSystemActivePredicate ? isSystemActivePredicate() : true;
+      if (!activeState) return;
+      syncIcebergsAroundCamera();
+      updateIceGapBreathingFeedback(
+        typeof deltaTimeInSeconds === "number" && deltaTimeInSeconds > 0
+          ? deltaTimeInSeconds
+          : 0.016
+      );
+    });
+    if (typeof unregisterIceTicker === "function") {
+      unregisterTickerCallbacks.push(unregisterIceTicker);
+    }
   }
 
   return function destroyPolarIceRendering(): void {

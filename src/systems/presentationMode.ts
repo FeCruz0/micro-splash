@@ -1,6 +1,7 @@
 import { GAME_CONFIG } from "../config";
 import type { PlayerController } from "../entities/player";
 import { audioSystem } from "./audioSystem";
+import { resetActiveCollisionSweepState } from "./whaleCollisionGeometry";
 import {
   resolveInitializedRenderEngine,
   type IRenderEngine,
@@ -247,6 +248,7 @@ export class PresentationModeManager {
     if (playerObj) {
       playerObj.pos.x = point.x;
       playerObj.pos.y = point.y;
+      resetActiveCollisionSweepState();
       const nextVelocity =
         typeof legacyContext.vec2 === "function"
           ? legacyContext.vec2(100, 0)

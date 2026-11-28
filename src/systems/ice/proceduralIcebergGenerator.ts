@@ -7,6 +7,10 @@
 
 import { GAME_CONFIG } from "../../config";
 import type { IceGap } from "./iceGaps";
+import {
+  buildProceduralIcebergCollisionGeometry,
+  type IcebergCollisionGeometry,
+} from "./proceduralIcebergCollision";
 
 export type IcebergCategory = "small" | "medium" | "large" | "elongated" | "irregular";
 export type IcebergGapKind = "conventional" | "jump" | "wide";
@@ -32,6 +36,7 @@ export interface ProceduralIcebergSpec {
   readonly submergedContour: readonly IcebergContourPoint[];
   readonly collisionMinY: number;
   readonly collisionMaxY: number;
+  readonly collisionGeometry: IcebergCollisionGeometry;
 }
 
 export interface ProceduralIcebergLayout {
@@ -293,15 +298,21 @@ export function generateProceduralIcebergLayout(
     );
     const submergedContour = buildSubmergedContour(rng, width, submergedDepth, category);
 
-    // Superfície de colisão coerente com a linha d'água e parte superior, sem obstáculos submersos profundos
-    const collisionMinY = seaLevelY - Math.min(18, Math.round(aboveWaterHeight * 0.55));
-    const collisionMaxY = seaLevelY + 14;
+    const icebergX = Math.round(cursorX);
+    const collisionGeometry = buildProceduralIcebergCollisionGeometry(
+      surfaceContour,
+      submergedContour,
+      icebergX,
+      seaLevelY
+    );
+    const collisionMinY = collisionGeometry.minTopY;
+    const collisionMaxY = collisionGeometry.maxBottomY;
 
     icebergs.push({
-      id: `ice_block_proc_${index}_${Math.round(cursorX)}`,
+      id: `ice_block_proc_${index}_${icebergX}`,
       index,
       category,
-      x: Math.round(cursorX),
+      x: icebergX,
       width,
       aboveWaterHeight,
       submergedDepth,
@@ -313,6 +324,7 @@ export function generateProceduralIcebergLayout(
       submergedContour,
       collisionMinY,
       collisionMaxY,
+      collisionGeometry,
     });
 
     cursorX += width;

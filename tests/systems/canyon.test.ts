@@ -120,7 +120,7 @@ describe("Sistema da Ilha do Farol & Boqueirão (Passagem Rasa entre Continente 
     expect(anemones.length).toBeGreaterThanOrEqual(5);
   });
 
-  it("colisores de rampa são isolados como boqueirao_rock_collider e permanecem invisíveis sem reveal artifacts", () => {
+  it("colisores do Boqueirão são contínuos (boqueirao_rock_collider), isolados das tags visuais e sem degraus artificiais", () => {
     const createdObjects: any[] = [];
     const mockKaboom: any = {
       height: () => 360,
@@ -131,6 +131,7 @@ describe("Sistema da Ilha do Farol & Boqueirão (Passagem Rasa entre Continente 
           comps,
           hasTag: (tag: string) => comps.some((c) => c === tag),
           opacity: comps.find((c) => c && c.opacity !== undefined)?.opacity ?? 1,
+          meta: comps.find((c) => c && typeof c === "object" && "collisionGeometry" in c),
         };
         createdObjects.push(obj);
         return obj;
@@ -154,12 +155,13 @@ describe("Sistema da Ilha do Farol & Boqueirão (Passagem Rasa entre Continente 
 
     setupCanyonSystem(mockKaboom);
 
-    // Colisores de rampa (subida e descida) devem ter tag específica boqueirao_rock_collider
+    // Subida + vale + descida unificados em 1 único colisor contínuo poligonal boqueirao_rock_collider
     const rampColliders = createdObjects.filter((o) => o.hasTag("boqueirao_rock_collider"));
-    expect(rampColliders.length).toBe(8); // 4 de subida + 4 de descida
-    rampColliders.forEach((c) => {
-      expect(c.opacity).toBe(0);
-    });
+    expect(rampColliders.length).toBe(1);
+    expect(rampColliders[0].opacity).toBe(0);
+    expect(rampColliders[0].meta.collisionGeometry.trapezoids.length).toBeGreaterThanOrEqual(10);
+    expect(rampColliders[0].meta.collisionGeometry.bounds.minX).toBe(25400);
+    expect(rampColliders[0].meta.collisionGeometry.bounds.maxX).toBe(27300);
 
     // Nenhum colisor invisível deve possuir a tag visual "boqueirao_rock"
     const invisibleBoqueiraoRock = createdObjects.filter(

@@ -8,6 +8,8 @@ import { audioSystem } from "../../systems/audioSystem";
 import { accessibilitySystem } from "../../systems/accessibilitySystem";
 import type { PlayerGameObject, PlayerVector2D, StrictPlayerVector2D } from "./types";
 import { normalizeWhaleVerticalRotation, adjustFacingDirectionRotation } from "./playerControls";
+import { hasActiveOceanFloorColliders } from "../../systems/oceanFloorCollision";
+import { resetActiveCollisionSweepState } from "../../systems/whaleCollisionGeometry";
 
 export { normalizeWhaleVerticalRotation, adjustFacingDirectionRotation };
 
@@ -200,19 +202,26 @@ export class PlayerPhysicsManager {
   private handleSeabedAndFailSafe(baleia: PlayerGameObject, facingRight: boolean): void {
     const screenHeight = typeof this.k.height === "function" ? this.k.height() : 720;
     const seabedLimit = screenHeight - 55;
-    if (baleia.pos.y > seabedLimit) {
+    const floorBaseY = screenHeight - 40;
+
+    // Autoridade física única sobre o leito marinho: quando há colisor contínuo cobrindo `baleia.pos.x`
+    // no SpatialHashGrid, o resolvedor de colisões controla integralmente o contato com o fundo.
+    if (!hasActiveOceanFloorColliders(baleia.pos.x, floorBaseY) && baleia.pos.y > seabedLimit) {
       baleia.pos.y = seabedLimit;
       if (this.currentSpeed.y > 0) {
         this.currentSpeed.y = 0;
       }
     }
 
+    // Proteções extremas contra saída do mundo preservadas sem competir com a superfície navegável normal.
     if (baleia.pos.y < -250) {
       baleia.pos.y = GAME_CONFIG.SEA_LEVEL + 40;
       this.currentSpeed = this.k.vec2(facingRight ? 100 : -100, 30);
+      resetActiveCollisionSweepState();
     } else if (baleia.pos.y > screenHeight + 100) {
       baleia.pos.y = seabedLimit;
       this.currentSpeed.y = 0;
+      resetActiveCollisionSweepState();
     }
   }
 }
